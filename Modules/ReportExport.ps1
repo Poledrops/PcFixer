@@ -1,0 +1,109 @@
+﻿function ConvertTo-PCFixerCellText {
+    param($Value)
+
+    if ($null -eq $Value) { return '' }
+    if ($Value -is [array]) { return (($Value | ForEach-Object { ConvertTo-PCFixerCellText $_ }) -join ', ') }
+    if ($Value -is [ValueType] -or $Value -is [string]) { return [string]$Value }
+    $pairs = foreach ($property in $Value.PSObject.Properties) {
+        '{0}={1}' -f $property.Name, (ConvertTo-PCFixerCellText $property.Value)
+    }
+    $pairs -join '; '
+}
+
+function ConvertTo-PCFixerHtmlTable {
+    param([string]$Title, [AllowNull()][object[]]$Rows)
+
+    $items = @($Rows | Where-Object { $null -ne $_ })
+    $builder = [Text.StringBuilder]::new()
+    [void]$builder.AppendFormat('<h2>{0}</h2>', [Net.WebUtility]::HtmlEncode($Title))
+    if ($items.Count -eq 0) { [void]$builder.Append('<p class="empty">Kayıt yok.</p>'); return $builder.ToString() }
+    $columns = @($items[0].PSObject.Properties.Name)
+    [void]$builder.Append('<div class="scroll"><table><thead><tr>')
+    foreach ($column in $columns) { [void]$builder.AppendFormat('<th>{0}</th>', [Net.WebUtility]::HtmlEncode($column)) }
+    [void]$builder.Append('</tr></thead><tbody>')
+    foreach ($item in $items) {
+        [void]$builder.Append('<tr>')
+        foreach ($column in $columns) {
+            $text = ConvertTo-PCFixerCellText $item.$column
+            [void]$builder.AppendFormat('<td>{0}</td>', [Net.WebUtility]::HtmlEncode($text))
+        }
+        [void]$builder.Append('</tr>')
+    }
+    [void]$builder.Append('</tbody></table></div>')
+    $builder.ToString()
+}
+
+function ConvertTo-PCFixerMaintenanceHtml {
+    param($Export)
+
+    $status = if ($Export.Cancelled) { 'Durduruldu' } elseif ($Export.Failed) { 'Hata var' } else { 'Tamamlandı' }
+    $sections = @(
+        ConvertTo-PCFixerHtmlTable 'Adım sonuçları' $Export.Results
+        ConvertTo-PCFixerHtmlTable 'Güvenlik bulguları' $Export.Findings
+        ConvertTo-PCFixerHtmlTable 'Sürücü bulguları' $Export.DriverFindings
+        ConvertTo-PCFixerHtmlTable 'Sistem önerileri' $Export.Recommendations
+    ) -join "`n"
+    $meta = '{0} · {1} · {2}' -f $Export.GeneratedUtc, $Export.Windows, $status
+@"
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PCFixer bakım raporu</title>
+<style>
+:root { --bg:#fff; --fg:#1b1f24; --muted:#59636e; --line:#d1d9e0; --head:#f6f8fa; --accent:#0969da; }
+@media (prefers-color-scheme: dark) { :root { --bg:#0d1117; --fg:#e6edf3; --muted:#8b949e; --line:#30363d; --head:#161b22; --accent:#4493f8; } }
+body { margin:0; padding:24px 16px; background:var(--bg); color:var(--fg); font:15px/1.5 system-ui,"Segoe UI",sans-serif; }
+main { max-width:1000px; margin:0 auto; }
+h1 { margin:0 0 4px; font-size:1.6rem; }
+h2 { margin:28px 0 8px; font-size:1.1rem; color:var(--accent); }
+.meta, .empty { color:var(--muted); margin:0; }
+.scroll { overflow-x:auto; }
+table { border-collapse:collapse; width:100%; }
+th, td { text-align:left; vertical-align:top; padding:6px 10px; border:1px solid var(--line); }
+th { background:var(--head); }
+</style>
+</head>
+<body>
+<main>
+<h1>PCFixer bakım raporu</h1>
+<p class="meta">$([Net.WebUtility]::HtmlEncode($meta))</p>
+$sections
+</main>
+</body>
+</html>
+"@
+}
+
+# Writes a new .html or .json report. Existing files are never overwritten, and the report
+# carries no computer name, account name or hardware identifiers.
+function Export-PCFixerMaintenanceReport {
+    param([Parameter(Mandatory)]$Report, [Parameter(Mandatory)][string]$Path)
+
+    $extension = [IO.Path]::GetExtension($Path).ToLowerInvariant()
+    if ($extension -notin @('.html', '.json')) { throw 'Rapor yolu .html veya .json ile bitmelidir.' }
+    $full = [IO.Path]::GetFullPath($Path)
+    $directory = [IO.Path]::GetDirectoryName($full)
+    if (-not [IO.Directory]::Exists($directory)) { throw 'Rapor klasörü bulunamadı. Önce klasörü oluşturun.' }
+    if ([IO.File]::Exists($full) -or [IO.Directory]::Exists($full)) { throw 'Rapor dosyası zaten var. Üzerine yazılmaz, yeni bir ad seçin.' }
+
+    $compatibility = Get-PCFixerCompatibility
+    $export = [pscustomobject]@{
+        GeneratedUtc = [datetime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss') + ' UTC'
+        Windows = ('{0} {1}' -f $compatibility.WindowsFamily, $compatibility.BuildNumber).Trim()
+        Cancelled = [bool]$Report.Cancelled
+        Failed = [bool]$Report.Failed
+        Results = @($Report.Results)
+        Findings = @($Report.Findings)
+        DriverFindings = @($Report.DriverFindings)
+        Recommendations = @($Report.Recommendations)
+    }
+    $text = if ($extension -eq '.json') { ConvertTo-Json -InputObject $export -Depth 8 }
+            else { ConvertTo-PCFixerMaintenanceHtml $export }
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes($text)
+    $stream = [IO.File]::Open($full, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $stream.Write($bytes, 0, $bytes.Length) }
+    finally { $stream.Dispose() }
+    $full
+}

@@ -37,6 +37,7 @@ function Invoke-PCFixerAutomaticMaintenance {
         Health = $null
         Storage = $null
         Performance = $null
+        Drivers = $null
         Cleanup = $null
         EligibleVolumes = @()
         CheckedVolumes = @()
@@ -124,6 +125,13 @@ function Invoke-PCFixerAutomaticMaintenance {
             if ($failed.Count) { throw ('Optimizasyon analizi başarısız birimler: ' + ($failed -join ', ')) }
             @{ Status = 'Tamamlandı'; Detail = 'Windows, uygun yerel birimleri analiz etti.' }
         }}
+        @{ Name = 'Sürücü durumu'; Run = {
+            $state.Drivers = Get-PCFixerDriverAssessment
+            if ($state.Drivers.SourceState -eq 'Unavailable') {
+                return @{ Status = 'Atlandı'; Detail = 'Sürücü envanteri okunamadı.' }
+            }
+            @{ Status = 'Tamamlandı'; Detail = ('{0} sürücü | {1} bulgu' -f @($state.Drivers.Drivers).Count, @($state.Drivers.Findings).Count) }
+        }}
         @{ Name = 'Geri alınabilir CBS temizliği'; Run = {
             $preview = Get-PCFixerCleanupPreview
             if (-not $preview.Available) { return @{ Status = 'Atlandı'; Detail = $preview.Detail } }
@@ -171,6 +179,7 @@ function Invoke-PCFixerAutomaticMaintenance {
         Results = $results
         Recommendations = $(if ($null -ne $state.Profile) { $state.Profile.Recommendations })
         Findings = $(if ($null -ne $state.Health) { $state.Health.Findings })
+        DriverFindings = $(if ($null -ne $state.Drivers) { $state.Drivers.Findings })
     }
 }
 
@@ -183,6 +192,10 @@ function Write-PCFixerAutomaticReport {
     if ($Report.Findings) {
         Write-Host 'Güvenlik bulguları' -ForegroundColor Cyan
         $Report.Findings | Format-Table -Wrap -AutoSize | Out-Host
+    }
+    if ($Report.DriverFindings) {
+        Write-Host 'Sürücü bulguları' -ForegroundColor Cyan
+        $Report.DriverFindings | Format-Table -Wrap -AutoSize | Out-Host
     }
     if ($Report.Recommendations) {
         Write-Host 'Sistem önerileri' -ForegroundColor Cyan

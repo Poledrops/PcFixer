@@ -43,6 +43,9 @@ function Get-PCFixerStorageHealth {
         SystemRestore = [pscustomobject]@{ SourceState = 'Available' }
     }
 }
+function Get-PCFixerDriverAssessment {
+    [pscustomobject]@{ SourceState = 'Available'; Drivers = @(1, 2); Findings = @([pscustomobject]@{ Severity = 'Info'; Device = 'GPU' }) }
+}
 function Restore-PCFixerInterruptedSession { $script:events.Add('Recover') }
 function Get-PCFixerSystemPerformance {
     param($Samples, $IntervalSeconds)
