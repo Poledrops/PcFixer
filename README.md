@@ -37,6 +37,8 @@ Açılış ekranında:
 
 Başlatıcı `RemoteSigned` politikasını yalnızca kendi PowerShell işleminde kullanır. Kurumsal yürütme politikaları önceliğini korur. Kuruluşunuz kod imzası gerektiriyorsa betikleri dağıtmadan önce imzalayın. [Windows PowerShell yürütme ilkeleri](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1)
 
+`pcfixer.cmd` standart oturumda açılırsa kendini **yönetici olarak yeniden başlatır** (UAC onayı ister, yeni pencere `cmd /k` ile açık kalır). İstisnalar: `-Action Verify` standart oturum ister, bu yüzden yükseltilmez. Yükseltmeyi atlamak için `set PCFIXER_NO_ELEVATE=1` kullanın. Onay verilmezse program başlamaz. Yükseltilen pencerenin çıkış kodu çağırana iletilmez.
+
 ## Otomatik bakım
 
 ```cmd
