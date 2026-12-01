@@ -2,7 +2,7 @@
 param(
     [ValidateSet('Menu','Help','Profile','Hardware','Memory','Disk','Network','Startup','Performance',
         'Targets','Frames','Compare','PowerTrial','CleanupPreview','Cleanup','DiskCheck','DiskOptimization',
-        'Integrity','ComponentStore','Status','Recover','Undo','Health','StorageHealth','FullAudit','ProcessTrace','Verify','AutoMaintenance','Drivers','History')]
+        'Integrity','ComponentStore','Status','Recover','Undo','Health','StorageHealth','FullAudit','ProcessTrace','Verify','AutoMaintenance','Drivers','Battery','History')]
     [string]$Action = 'Menu',
     [string]$ReportPath,
     [switch]$NoPdf,
@@ -33,7 +33,7 @@ if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion -lt [v
 $windowsModules = Join-Path $PSHOME 'Modules'
 $machineModules = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'WindowsPowerShell\Modules'
 $env:PSModulePath = "$windowsModules;$machineModules"
-foreach ($module in @('Assessment','Health','StorageHealth','Performance','ProcessTrace','Transactions','Interface','Maintenance','Drivers','ReportExport','PdfReport','History','AutomaticMaintenance','PowerTrial','Verification','Menu')) {
+foreach ($module in @('Assessment','Health','StorageHealth','Performance','ProcessTrace','Transactions','Interface','Maintenance','Drivers','Battery','ReportExport','PdfReport','History','AutomaticMaintenance','PowerTrial','Verification','Menu')) {
     . (Join-Path $PSScriptRoot ("Modules\{0}.ps1" -f $module))
 }
 
@@ -46,6 +46,7 @@ pcfixer.cmd -Action AutoMaintenance           Güvenlik kontrollü otomatik bak�
                                               Bakım sonunda PDF raporu masaüstüne kaydedilir (-NoPdf ile kapatılır)
 pcfixer.cmd -Action AutoMaintenance -ReportPath "C:\Raporlar\bakim.pdf"    Raporu .pdf, .html veya .json kaydet
 pcfixer.cmd -Action Drivers -Json             Ekran, ağ, ses, Bluetooth ve depolama sürücüleri
+pcfixer.cmd -Action Battery -Json             Pil kapasitesi, aşınma ve döngü sayısı
 pcfixer.cmd -Action History -Json             Önceki bakım sonuçları (en çok 50 kayıt)
 pcfixer.cmd -Action Profile -Json             Donanım, RAM, disk, ağ ve başlangıç profili
 pcfixer.cmd -Action Performance -Json         Gerçek Windows sayaçları
@@ -82,7 +83,7 @@ function Get-PCFixerRequiredPath {
 function Invoke-PCFixerAction {
     param([string]$Name, [switch]$FromMenu)
     if ($Json -and $Name -notin @('Profile','Hardware','Memory','Disk','Network','Startup',
-        'Performance','Targets','Frames','Compare','CleanupPreview','Status','Health','StorageHealth','FullAudit','ProcessTrace','Verify','Drivers','History')) {
+        'Performance','Targets','Frames','Compare','CleanupPreview','Status','Health','StorageHealth','FullAudit','ProcessTrace','Verify','Drivers','Battery','History')) {
         throw 'Bu işlem için JSON çıktı desteklenmiyor.'
     }
     switch ($Name) {
@@ -95,6 +96,7 @@ function Invoke-PCFixerAction {
             if ($report.Failed) { exit 1 }
         }
         'Drivers' { Write-PCFixerReport (Get-PCFixerDriverAssessment) -Json:$Json }
+        'Battery' { Write-PCFixerReport (Get-PCFixerBatteryAssessment) -Json:$Json }
         'History' { Write-PCFixerReport @(Read-PCFixerHistory) -Json:$Json }
         'Profile' {
             $stageProgress = $null
