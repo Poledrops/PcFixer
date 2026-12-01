@@ -1,0 +1,611 @@
+﻿function Get-PCFixerCounterData {
+    param(
+        [Parameter(Mandatory)][string]$Class,
+        [Parameter(Mandatory)][string[]]$Property,
+        [string]$Filter,
+        [Parameter(Mandatory)][AllowEmptyCollection()][System.Collections.Generic.HashSet[string]]$Unavailable
+    )
+
+    $arguments = @{ ClassName = $Class; Property = $Property; OperationTimeoutSec = 3; ErrorAction = 'Stop' }
+    if ($Filter) { $arguments.Filter = $Filter }
+    try {
+        $results = @(Get-CimInstance @arguments)
+        if ($results.Count -eq 0) { [void]$Unavailable.Add($Class) }
+        $results
+    } catch {
+        [void]$Unavailable.Add($Class)
+    }
+}
+
+function Get-PCFixerSystemPerformance {
+    [CmdletBinding()]
+    param(
+        [ValidateRange(2, 15)][int]$Samples = 3,
+        [ValidateRange(1, 10)][int]$IntervalSeconds = 1
+    )
+
+    $unavailable = [System.Collections.Generic.HashSet[string]]::new()
+    $processorClass = 'Win32_PerfFormattedData_PerfOS_Processor'
+    $memoryClass = 'Win32_PerfFormattedData_PerfOS_Memory'
+    $diskClass = 'Win32_PerfFormattedData_PerfDisk_PhysicalDisk'
+    $gpuClass = 'Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine'
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+
+    $captured = for ($index = 0; $index -lt $Samples; $index++) {
+        if ($index -gt 0) { Start-Sleep -Seconds $IntervalSeconds }
+        $processor = Get-PCFixerCounterData $processorClass @('Name', 'PercentProcessorTime') "Name='_Total'" $unavailable
+        $memory = Get-PCFixerCounterData $memoryClass @('AvailableMBytes', 'CommittedBytes', 'CommitLimit', 'PagesInputPersec') -Unavailable $unavailable
+        $disk = Get-PCFixerCounterData $diskClass @('Name', 'DiskBytesPersec', 'CurrentDiskQueueLength') "Name='_Total'" $unavailable
+        $gpu = @(Get-PCFixerCounterData $gpuClass @('Name', 'UtilizationPercentage') -Unavailable $unavailable)
+
+        # Per-process instances sharing an adapter and engine represent work on the same engine.
+        $engines = @{}
+        foreach ($instance in $gpu) {
+            if ($instance.Name -match '^pid_\d+_(luid_0x[0-9a-f]+_0x[0-9a-f]+_phys_\d+_eng_\d+)_engtype_.+$' -and
+                $null -ne $instance.UtilizationPercentage) {
+                $engine = $Matches[1]
+                if (-not $engines.ContainsKey($engine)) { $engines[$engine] = 0.0 }
+                $engines[$engine] += [double]$instance.UtilizationPercentage
+            }
+        }
+        $gpuMaximum = $null
+        if ($engines.Count -gt 0) {
+            $gpuMaximum = ($engines.Values | Measure-Object -Maximum).Maximum
+            # Counters with inconsistent sample windows can sum above 100. Leave that sample unavailable.
+            if ($gpuMaximum -gt 100 -or $gpuMaximum -lt 0) { $gpuMaximum = $null }
+        }
+
+        [pscustomobject]@{
+            TimestampUtc = [datetime]::UtcNow
+            ElapsedSeconds = $timer.Elapsed.TotalSeconds
+            CpuPercent = $(if ($processor) { $processor.PercentProcessorTime })
+            AvailableRamMiB = $(if ($memory) { $memory.AvailableMBytes })
+            CommittedBytes = $(if ($memory) { $memory.CommittedBytes })
+            CommitLimitBytes = $(if ($memory) { $memory.CommitLimit })
+            PagesReadFromDiskPerSecond = $(if ($memory) { $memory.PagesInputPersec })
+            DiskBytesPerSecond = $(if ($disk) { $disk.DiskBytesPersec })
+            DiskQueueLength = $(if ($disk) { $disk.CurrentDiskQueueLength })
+            BusiestGpuEnginePercent = $gpuMaximum
+        }
+    }
+    $timer.Stop()
+
+    $topMemory = foreach ($process in Get-Process -ErrorAction SilentlyContinue) {
+        try {
+            if ($process.Id -gt 0 -and $process.PrivateMemorySize64 -gt 0) {
+                [pscustomobject]@{
+                    Name = $process.ProcessName
+                    Id = $process.Id
+                    PrivateMemoryMiB = [math]::Round($process.PrivateMemorySize64 / 1MB, 1)
+                    WorkingSetMiB = [math]::Round($process.WorkingSet64 / 1MB, 1)
+                }
+            }
+        } catch {
+            # Protected or recently exited process. Keep the remaining observations.
+        } finally {
+            $process.Dispose()
+        }
+    }
+
+    [pscustomobject]@{
+        Samples = @($captured)
+        ObservationSeconds = $timer.Elapsed.TotalSeconds
+        UnavailableCounters = @($unavailable | Sort-Object)
+        TopMemoryProcesses = @($topMemory | Sort-Object PrivateMemoryMiB -Descending | Select-Object -First 10)
+    }
+}
+
+function Resolve-PCFixerLocalDataFile {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][ValidateSet('.csv','.json')][string]$Extension,
+        [switch]$AllowRemovable,
+        [switch]$AllowMissingLeaf
+    )
+
+    if ($Path -match '^[\\/]{2}' -or $Path -match '^[^:]+::[\\/]{2}') {
+        throw 'Ölçüm dosyası yerel bir diskte olmalıdır.'
+    }
+    $provider = $null
+    $drive = $null
+    $fullPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path, [ref]$provider, [ref]$drive)
+    if ($provider.Name -ne 'FileSystem' -or $fullPath -notmatch '\A[A-Za-z]:\\[^:]+\z' -or
+        [IO.Path]::GetExtension($fullPath) -ne $Extension) {
+        throw "Yerel diskte $Extension uzantılı bir dosya seçin."
+    }
+    $disk = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($fullPath))
+    if ($disk.DriveType -ne 'Fixed' -and (-not $AllowRemovable -or $disk.DriveType -ne 'Removable')) {
+        throw 'Ölçüm dosyası desteklenen yerel bir diskte olmalıdır.'
+    }
+    $parents = [Collections.Generic.Stack[string]]::new()
+    $entryPath = [IO.Path]::GetDirectoryName($fullPath)
+    while ($entryPath) {
+        $parents.Push($entryPath)
+        $entryPath = [IO.Path]::GetDirectoryName($entryPath)
+    }
+    foreach ($parent in $parents) {
+        $entry = Get-Item -LiteralPath $parent -Force -ErrorAction Stop
+        if (-not $entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw 'Yönlendirilmiş veya dizin olmayan ölçüm yolları desteklenmiyor.'
+        }
+    }
+    try { $file = Get-Item -LiteralPath $fullPath -Force -ErrorAction Stop }
+    catch [System.Management.Automation.ItemNotFoundException] {
+        if ($AllowMissingLeaf) { return $fullPath }
+        throw
+    }
+    if ($file -isnot [IO.FileInfo] -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw 'Ölçüm kaydı yönlendirmesiz bir dosya olmalıdır.'
+    }
+    $fullPath
+}
+
+function Resolve-PCFixerFrameCsvPath {
+    param([Parameter(Mandatory)][string]$Path)
+    Resolve-PCFixerLocalDataFile -Path $Path -Extension '.csv' -AllowRemovable
+}
+
+function Get-PCFixerFrameLatencySummary {
+    param([string]$Column, [System.Collections.Generic.List[double]]$Samples)
+
+    if ($Samples.Count -eq 0) { return }
+    $values = $Samples.ToArray()
+    [Array]::Sort($values)
+    $count = $values.Length
+    $lower = [int][math]::Floor(($count - 1) / 2)
+    $upper = [int][math]::Ceiling(($count - 1) / 2)
+    [pscustomobject]@{
+        SourceColumn = $Column
+        SampleCount = $count
+        MedianMs = ($values[$lower] + $values[$upper]) / 2.0
+        P95Ms = $values[[int][math]::Ceiling($count * 0.95) - 1]
+    }
+}
+
+function ConvertTo-PCFixerSwapChain {
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Address)
+
+    if ($Address -notmatch '^0x[0-9a-f]{1,16}$') { throw 'Geçersiz SwapChainAddress. 0x ile başlayan onaltılık adres bekleniyor.' }
+    '0x' + [Convert]::ToUInt64($Address.Substring(2), 16).ToString('x')
+}
+
+function Get-PCFixerFrameCsvCore {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [ValidateSet('Auto', 'PresentMon', 'Neutral')][string]$Format = 'Auto',
+        [ValidateSet('Presented', 'Displayed', 'CpuFrame')][string]$Metric = 'Presented',
+        [string]$Application,
+        [int]$ProcessId,
+        [string]$SwapChain,
+        [switch]$ListTargets
+    )
+
+    if ($SwapChain) { $SwapChain = ConvertTo-PCFixerSwapChain $SwapChain }
+    $fullPath = Resolve-PCFixerFrameCsvPath $Path
+    $stream = [IO.File]::Open($fullPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+    $parser = $null
+    $sha256 = $null
+    try {
+        if ($stream.Length -lt 1 -or $stream.Length -gt 128MB) { throw 'CSV boş veya 128 MiB boyut sınırını aşıyor.' }
+        if (-not $ListTargets) {
+            $sha256 = [Security.Cryptography.SHA256]::Create()
+            $fileHash = [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '')
+            $stream.Position = 0
+        }
+        Add-Type -AssemblyName Microsoft.VisualBasic -ErrorAction Stop
+        $parser = [Microsoft.VisualBasic.FileIO.TextFieldParser]::new($stream, [Text.UTF8Encoding]::new($false, $true), $true, $true)
+        $parser.SetDelimiters(',')
+        $parser.HasFieldsEnclosedInQuotes = $true
+        $parser.TrimWhiteSpace = $true
+
+        $columns = [System.Collections.Generic.Dictionary[string, int]]::new([StringComparer]::OrdinalIgnoreCase)
+        $headers = $parser.ReadFields()
+        if ($null -eq $headers) { throw 'CSV üst bilgisi bulunamadı.' }
+        for ($index = 0; $index -lt $headers.Count; $index++) {
+            $name = $headers[$index]
+            if ([string]::IsNullOrWhiteSpace($name) -or $columns.ContainsKey($name)) { throw 'CSV sütun adları boş veya yinelenmiş.' }
+            $columns.Add($name, $index)
+        }
+        foreach ($name in @('Application', 'ProcessID', 'SwapChainAddress')) {
+            if (-not $columns.ContainsKey($name)) { throw "Eksik CSV sütunu: $name" }
+        }
+
+        $neutral = [ordered]@{ Presented = 'PresentedFrameTimeMs'; Displayed = 'DisplayedFrameTimeMs'; CpuFrame = 'CpuFrameTimeMs' }
+        $presentMon = [ordered]@{ Presented = @('MsBetweenPresents'); Displayed = @('MsBetweenDisplayChange', 'DisplayedTime'); CpuFrame = @('FrameTime', 'MsBetweenAppStart') }
+        if ($Format -eq 'Auto') {
+            $hasNeutral = @($neutral.Values | Where-Object { $columns.ContainsKey($_) }).Count -gt 0
+            $hasPresentMon = @($presentMon.Values | ForEach-Object { $_ } | Where-Object { $columns.ContainsKey($_) }).Count -gt 0
+            if ($hasNeutral -eq $hasPresentMon) { throw 'CSV biçimi belirsiz veya desteklenmiyor.' }
+            $Format = if ($hasNeutral) { 'Neutral' } else { 'PresentMon' }
+        }
+        $metricColumn = $null
+        if ($Format -eq 'Neutral' -and $columns.ContainsKey($neutral[$Metric])) { $metricColumn = $neutral[$Metric] }
+        if ($Format -eq 'PresentMon') {
+            $metricColumn = $presentMon[$Metric] | Where-Object { $columns.ContainsKey($_) } | Select-Object -First 1
+        }
+        if (-not $ListTargets -and -not $metricColumn) { throw "Seçilen FPS ölçümü bu CSV dosyasında yok: $Metric" }
+        $latencyColumns = [ordered]@{}
+        $latencySamples = @{}
+        if (-not $ListTargets -and $Format -eq 'PresentMon') {
+            $latencyOptions = [ordered]@{
+                ClickToPhoton = @('MsClickToPhotonLatency', 'ClickToPhotonLatency')
+                AllInputToPhoton = @('MsAllInputToPhotonLatency', 'AllInputToPhotonLatency')
+            }
+            foreach ($name in $latencyOptions.Keys) {
+                $column = $latencyOptions[$name] | Where-Object { $columns.ContainsKey($_) } | Select-Object -First 1
+                if ($column) {
+                    $latencyColumns[$name] = $column
+                    $latencySamples[$name] = [System.Collections.Generic.List[double]]::new()
+                }
+            }
+        }
+        $timestampColumn = $null
+        $timestampFactor = 1.0
+        if (-not $ListTargets -and $Format -eq 'PresentMon' -and $Metric -eq 'Presented') {
+            if ($columns.ContainsKey('TimeInSeconds')) {
+                $timestampColumn = 'TimeInSeconds'
+                $timestampFactor = 1000.0
+            } elseif ($columns.ContainsKey('TimeInMs')) {
+                $timestampColumn = 'TimeInMs'
+            }
+        }
+
+        $targets = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
+        $intervals = [System.Collections.Generic.List[double]]::new()
+        $rows = 0
+        $selectedRows = 0
+        $missing = 0
+        $selection = $null
+        $previousTimestamp = $null
+        $continuityVerified = $true
+        $sawFirstDisplayInterval = $false
+        $culture = [Globalization.CultureInfo]::InvariantCulture
+        $numberStyle = [Globalization.NumberStyles]::Float
+        while (-not $parser.EndOfData) {
+            $line = $parser.LineNumber
+            $fields = $parser.ReadFields()
+            if ($null -eq $fields) { break }
+            $rows++
+            if ($rows -gt 1000000) { throw 'CSV bir milyon satır sınırını aşıyor.' }
+            if ($fields.Count -ne $headers.Count) { throw "CSV satırı $line sütun sayısına uymuyor." }
+
+            $appName = $fields[$columns['Application']]
+            $rawProcessId = $fields[$columns['ProcessID']]
+            $rawSwapChain = $fields[$columns['SwapChainAddress']]
+            $captureProcessId = 0
+            if ([string]::IsNullOrWhiteSpace($appName) -or $appName.Length -gt 260 -or $appName -match '[\p{Cc}\p{Cf}]' -or
+                -not [int]::TryParse($rawProcessId, [Globalization.NumberStyles]::None, $culture, [ref]$captureProcessId) -or $captureProcessId -lt 1) {
+                throw "CSV satırı $line geçersiz uygulama veya işlem kimliği içeriyor."
+            }
+            $address = ConvertTo-PCFixerSwapChain $rawSwapChain
+            if (($Application -and -not [string]::Equals($appName, $Application, [StringComparison]::OrdinalIgnoreCase)) -or
+                ($ProcessId -and $captureProcessId -ne $ProcessId) -or ($SwapChain -and $address -ne $SwapChain)) { continue }
+
+            $key = "$appName`0$captureProcessId`0$address"
+            if (-not $targets.ContainsKey($key)) {
+                if ($targets.Count -ge 10000) { throw 'CSV on bin hedef sınırını aşıyor.' }
+                $targets[$key] = [pscustomobject]@{ Application = $appName; ProcessId = $captureProcessId; SwapChain = $address; Rows = 0 }
+            }
+            $selection = $targets[$key]
+            $selection.Rows++
+            if ($ListTargets) { continue }
+            if ($targets.Count -gt 1) { throw 'Birden çok oyun işlemi veya görüntü zinciri var. Önce CSV hedeflerini listeleyip tek bir hedef seçin.' }
+            $selectedRows++
+
+            foreach ($name in $latencyColumns.Keys) {
+                $rawLatency = $fields[$columns[$latencyColumns[$name]]]
+                if ($rawLatency -in @('', 'NA', 'N/A')) { continue }
+                $latencyMs = 0.0
+                if (-not [double]::TryParse($rawLatency, $numberStyle, $culture, [ref]$latencyMs) -or
+                    [double]::IsNaN($latencyMs) -or [double]::IsInfinity($latencyMs) -or $latencyMs -lt 0 -or $latencyMs -gt 3600000) {
+                    throw "CSV satırı $line geçersiz giriş gecikmesi içeriyor."
+                }
+                if ($latencyMs -gt 0) { $latencySamples[$name].Add($latencyMs) }
+            }
+
+            $timestamp = 0.0
+            if ($timestampColumn) {
+                if (-not [double]::TryParse($fields[$columns[$timestampColumn]], $numberStyle, $culture, [ref]$timestamp) -or
+                    [double]::IsNaN($timestamp) -or [double]::IsInfinity($timestamp) -or $timestamp -lt 0 -or $timestamp -gt 1e12) {
+                    throw "CSV satırı $line geçersiz zaman damgası içeriyor."
+                }
+            }
+            # An interval ending at the first selected present may start outside the measured segment.
+            if ($Format -eq 'PresentMon' -and $Metric -eq 'Presented' -and $selectedRows -eq 1) {
+                $previousTimestamp = $timestamp
+                continue
+            }
+            $raw = $fields[$columns[$metricColumn]]
+            if ($Format -eq 'PresentMon' -and $Metric -eq 'Displayed' -and $raw -in @('', 'NA', 'N/A')) {
+                $missing++
+                continue
+            }
+            $ms = 0.0
+            if (-not [double]::TryParse($raw, $numberStyle, $culture, [ref]$ms) -or
+                [double]::IsNaN($ms) -or [double]::IsInfinity($ms) -or $ms -lt 0 -or $ms -gt 3600000) {
+                throw "CSV satırı $line geçersiz kare süresi içeriyor."
+            }
+            if ($Format -eq 'PresentMon' -and $Metric -eq 'Displayed' -and $ms -eq 0) {
+                $missing++
+                continue
+            }
+            if ($ms -lt 0.000001) { throw "CSV satırı $line pozitif bir kare süresi içermiyor." }
+            if ($metricColumn -eq 'MsBetweenDisplayChange' -and -not $sawFirstDisplayInterval) {
+                $sawFirstDisplayInterval = $true
+                continue
+            }
+
+            if ($timestampColumn) {
+                $clockMs = ($timestamp - $previousTimestamp) * $timestampFactor
+                if ($clockMs -le 0 -or [math]::Abs($clockMs - $ms) -gt [math]::Max(0.1, $ms * 0.001)) { $continuityVerified = $false }
+                $previousTimestamp = $timestamp
+            }
+            $intervals.Add($ms)
+        }
+
+        if ($ListTargets) { return ($targets.Values | Sort-Object Application, ProcessId, SwapChain) }
+        if ($intervals.Count -lt 2) { throw 'Seçilen hedefte en az iki geçerli kare aralığı bulunmalıdır.' }
+        if (-not $continuityVerified) { throw 'Kare aralıkları kayıt zaman damgalarıyla uyuşmuyor. Kayıp veya filtrelenmiş kareler içeren kayıtları yeniden alın.' }
+
+        $values = $intervals.ToArray()
+        $bytes = [byte[]]::new($values.Length * 8)
+        [Buffer]::BlockCopy($values, 0, $bytes, 0, $bytes.Length)
+        $sequenceHash = [BitConverter]::ToString($sha256.ComputeHash($bytes)).Replace('-', '')
+        [Array]::Sort($values)
+        $count = $values.Length
+        $sum = 0.0
+        foreach ($value in $values) { $sum += $value }
+        $slowCount = [int][math]::Ceiling($count * 0.01)
+        $slowSum = 0.0
+        for ($index = $count - $slowCount; $index -lt $count; $index++) { $slowSum += $values[$index] }
+        $latency = [ordered]@{ ClickToPhoton = $null; AllInputToPhoton = $null }
+        foreach ($name in $latencyColumns.Keys) {
+            $latency[$name] = Get-PCFixerFrameLatencySummary $latencyColumns[$name] $latencySamples[$name]
+        }
+
+        [pscustomobject]@{
+            Application = $selection.Application
+            ProcessId = $selection.ProcessId
+            SwapChain = $selection.SwapChain
+            Format = $Format
+            Metric = $Metric
+            MetricColumn = $metricColumn
+            FrameIntervals = $count
+            SelectedRows = $selectedRows
+            MissingDisplayIntervals = $missing
+            MeasuredSeconds = $sum / 1000.0
+            AverageFps = 1000.0 * $count / $sum
+            OnePercentLowFps = 1000.0 * $slowCount / $slowSum
+            MeanFrameTimeMs = $sum / $count
+            P95FrameTimeMs = $values[[int][math]::Ceiling($count * 0.95) - 1]
+            P99FrameTimeMs = $values[[int][math]::Ceiling($count * 0.99) - 1]
+            LongestFrameTimeMs = $values[$count - 1]
+            InputLatency = [pscustomobject]$latency
+            TimestampValidated = [bool]$timestampColumn
+            FileSha256 = $fileHash
+            IntervalSha256 = $sequenceHash
+        }
+    } finally {
+        if ($parser) { $parser.Dispose() }
+        if ($sha256) { $sha256.Dispose() }
+        $stream.Dispose()
+    }
+}
+
+function Get-PCFixerFrameCsvTargets {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [ValidateSet('Auto', 'PresentMon', 'Neutral')][string]$Format = 'Auto'
+    )
+    Get-PCFixerFrameCsvCore @PSBoundParameters -ListTargets
+}
+
+function Measure-PCFixerFrameCsv {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [ValidateSet('Auto', 'PresentMon', 'Neutral')][string]$Format = 'Auto',
+        [ValidateSet('Presented', 'Displayed', 'CpuFrame')][string]$Metric = 'Presented',
+        [string]$Application,
+        [ValidateRange(1, [int]::MaxValue)][int]$ProcessId,
+        [string]$SwapChain
+    )
+    Get-PCFixerFrameCsvCore @PSBoundParameters
+}
+
+function Get-PCFixerFrameGroupSummary {
+    param(
+        [object[]]$Measurements,
+        [string[]]$Properties = @('AverageFps', 'OnePercentLowFps', 'MeanFrameTimeMs', 'P95FrameTimeMs', 'P99FrameTimeMs')
+    )
+
+    $summary = [ordered]@{ RunCount = $Measurements.Count }
+    foreach ($property in $Properties) {
+        $ordered = @($Measurements | ForEach-Object { $_.$property } | Sort-Object)
+        $lower = [int][math]::Floor(($ordered.Count - 1) / 2)
+        $upper = [int][math]::Ceiling(($ordered.Count - 1) / 2)
+        $summary[$property] = ($ordered[$lower] + $ordered[$upper]) / 2.0
+    }
+    [pscustomobject]$summary
+}
+
+function Compare-PCFixerFrameInputLatency {
+    param([object[]]$Before, [object[]]$After)
+
+    $comparison = [ordered]@{ ClickToPhoton = $null; AllInputToPhoton = $null }
+    foreach ($name in @('ClickToPhoton', 'AllInputToPhoton')) {
+        $beforeRuns = @($Before | ForEach-Object { if ($_.PSObject.Properties['InputLatency']) { $_.InputLatency.$name } })
+        $afterRuns = @($After | ForEach-Object { if ($_.PSObject.Properties['InputLatency']) { $_.InputLatency.$name } })
+        $measurements = @($beforeRuns + $afterRuns | Where-Object { $null -ne $_ })
+        if ($measurements.Count -ne ($Before.Count + $After.Count) -or
+            @($measurements | Where-Object { $_.SampleCount -lt 20 }).Count -gt 0 -or
+            @($measurements | Select-Object -ExpandProperty SourceColumn -Unique).Count -ne 1) { continue }
+
+        $beforeSummary = Get-PCFixerFrameGroupSummary $beforeRuns -Properties @('MedianMs', 'P95Ms')
+        $afterSummary = Get-PCFixerFrameGroupSummary $afterRuns -Properties @('MedianMs', 'P95Ms')
+        $comparison[$name] = [pscustomobject]@{
+            SourceColumn = $measurements[0].SourceColumn
+            Before = $beforeSummary
+            After = $afterSummary
+            DeltaMedianMs = $afterSummary.MedianMs - $beforeSummary.MedianMs
+            DeltaP95Ms = $afterSummary.P95Ms - $beforeSummary.P95Ms
+        }
+    }
+    [pscustomobject]$comparison
+}
+
+function Assert-PCFixerFrameContexts {
+    param(
+        [Parameter(Mandatory)][System.Collections.IDictionary]$BeforeContext,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$AfterContext
+    )
+
+    foreach ($key in @('Scenario', 'GraphicsSettings', 'Hardware', 'Driver', 'WindowsBuild', 'GameVersion', 'CaptureTool')) {
+        if ($BeforeContext[$key] -isnot [string] -or $AfterContext[$key] -isnot [string] -or
+            [string]::IsNullOrWhiteSpace($BeforeContext[$key]) -or [string]::IsNullOrWhiteSpace($AfterContext[$key])) {
+            throw "İki kayıt grubu için de ölçüm bağlamını doldurun: $key"
+        }
+        if (-not [string]::Equals($BeforeContext[$key].Trim(), $AfterContext[$key].Trim(), [StringComparison]::Ordinal)) {
+            throw "Önce ve sonra ölçümlerinin bağlamı eşleşmiyor: $key"
+        }
+    }
+    $beforeDuration = 0.0
+    $afterDuration = 0.0
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $numberStyle = [Globalization.NumberStyles]::Float
+    if (-not [double]::TryParse([Convert]::ToString($BeforeContext['BenchmarkDurationSeconds'], $culture), $numberStyle, $culture, [ref]$beforeDuration) -or
+        -not [double]::TryParse([Convert]::ToString($AfterContext['BenchmarkDurationSeconds'], $culture), $numberStyle, $culture, [ref]$afterDuration) -or
+        [double]::IsNaN($beforeDuration) -or $beforeDuration -le 0 -or $beforeDuration -gt 3600 -or $beforeDuration -ne $afterDuration) {
+        throw 'İki grupta planlanan ölçüm süresi aynı ve 0 ile 3600 saniye arasında olmalıdır.'
+    }
+    $beforeDuration
+}
+
+function Compare-PCFixerFrameMeasurements {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateCount(1, 15)][object[]]$Before,
+        [Parameter(Mandatory)][ValidateCount(1, 15)][object[]]$After,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$BeforeContext,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$AfterContext
+    )
+
+    $beforeDuration = Assert-PCFixerFrameContexts -BeforeContext $BeforeContext -AfterContext $AfterContext
+    $metrics = @('AverageFps', 'OnePercentLowFps', 'MeanFrameTimeMs', 'P95FrameTimeMs', 'P99FrameTimeMs')
+    $all = @($Before) + @($After)
+    $first = $all[0]
+    $files = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $sequences = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $shortCapture = $false
+    foreach ($measurement in $all) {
+        if (-not [string]::Equals($measurement.Application, $first.Application, [StringComparison]::OrdinalIgnoreCase) -or
+            $measurement.Metric -ne $first.Metric -or $measurement.Format -ne $first.Format -or $measurement.MetricColumn -ne $first.MetricColumn) {
+            throw 'Uygulama, kaynak biçimi ve kare ölçüm türü bütün kayıtlarda eşleşmelidir.'
+        }
+        foreach ($property in $metrics + @('MeasuredSeconds', 'FrameIntervals')) {
+            $value = [double]($measurement.$property)
+            if ([double]::IsNaN($value) -or [double]::IsInfinity($value) -or $value -le 0) { throw "Geçersiz ölçüm: $property" }
+        }
+        if ($measurement.FileSha256 -notmatch '^[0-9A-Fa-f]{64}$' -or $measurement.IntervalSha256 -notmatch '^[0-9A-Fa-f]{64}$' -or
+            -not $files.Add($measurement.FileSha256) -or -not $sequences.Add($measurement.IntervalSha256)) {
+            throw 'Karşılaştırma için her ölçüm bağımsız olmalıdır. Bir dosya veya kare aralığı dizisi tekrar kullanılmış.'
+        }
+        if ($measurement.FrameIntervals -lt 1000 -or $measurement.MeasuredSeconds -lt 0.95 * $beforeDuration -or
+            $measurement.MeasuredSeconds -gt 1.05 * $beforeDuration) { $shortCapture = $true }
+    }
+
+    $beforeSummary = Get-PCFixerFrameGroupSummary $Before
+    $afterSummary = Get-PCFixerFrameGroupSummary $After
+    $delta = [ordered]@{}
+    $deltaPercent = [ordered]@{}
+    foreach ($property in $metrics) {
+        $delta[$property] = $afterSummary.$property - $beforeSummary.$property
+        $deltaPercent[$property] = 100.0 * $delta[$property] / $beforeSummary.$property
+    }
+
+    $passed = $false
+    $reason = 'Ölçülen fark, tekrarlı doğrulama eşiğini geçmedi.'
+    if ($Before.Count -lt 3 -or $After.Count -lt 3) {
+        $reason = 'Tekrarlı doğrulama için önce ve sonra gruplarının her birinde en az üç bağımsız ölçüm gerekir.'
+    } elseif ($beforeDuration -lt 30 -or $shortCapture) {
+        $reason = 'Her tekrar en az 1000 kare aralığı içermeli ve en az 30 saniyelik planlanan süreye yüzde 5 içinde uymalıdır.'
+    } elseif ($first.Format -eq 'PresentMon' -and $first.Metric -eq 'Presented' -and @($all | Where-Object { -not $_.TimestampValidated }).Count -gt 0) {
+        $reason = 'Sunulan karelerin sürekliliğini doğrulamak için TimeInSeconds veya TimeInMs sütunu gerekir.'
+    } else {
+        $fpsImproved = $false
+        $regression = $false
+        foreach ($property in $metrics) {
+            $old = $Before | Measure-Object -Property $property -Minimum -Maximum
+            $new = $After | Measure-Object -Property $property -Minimum -Maximum
+            if ($property -in @('AverageFps', 'OnePercentLowFps')) {
+                if ($new.Minimum -ge $old.Maximum * 1.03) { $fpsImproved = $true }
+                if ($new.Minimum -lt $old.Maximum * 0.995) { $regression = $true }
+            } else {
+                if ($new.Maximum -gt $old.Minimum * 1.005) { $regression = $true }
+            }
+        }
+        if ($regression) {
+            $reason = 'Sonraki ölçümlerin en zayıf sonucu, başlangıç grubunun en iyi sonucuna göre en az bir ölçütte yüzde 0,5 toleransı aştı.'
+        } elseif ($fpsImproved) {
+            $passed = $true
+            $reason = 'Tekrarlı FPS karşılaştırması, yüzde 3 iyileşme ve yüzde 0,5 gerileme toleransı koşullarını karşıladı.'
+        }
+    }
+
+    $latency = Compare-PCFixerFrameInputLatency -Before $Before -After $After
+    $latencyRegressions = @(foreach ($field in $latency.PSObject.Properties) {
+        if ($null -eq $field.Value) { continue }
+        $value = $field.Value
+        if ($value.DeltaMedianMs -gt [Math]::Max(1.0, $value.Before.MedianMs * 0.05) -or
+            $value.DeltaP95Ms -gt [Math]::Max(1.0, $value.Before.P95Ms * 0.05)) { $field.Name }
+    })
+    if ($passed -and $latencyRegressions.Count -gt 0) {
+        $passed = $false
+        $reason = 'FPS eşiği geçildi ancak ölçülen giriş gecikmesi toleransı aştı.'
+    }
+
+    [pscustomobject]@{
+        Application = $first.Application
+        Metric = $first.Metric
+        MetricColumn = $first.MetricColumn
+        Before = $beforeSummary
+        After = $afterSummary
+        Deltas = [pscustomobject]$delta
+        DeltasPercent = [pscustomobject]$deltaPercent
+        InputLatency = $latency
+        MeasuredLatencyRegressions = $latencyRegressions
+        BeforeRuns = @($Before)
+        AfterRuns = @($After)
+        EvidencePassed = $passed
+        EvidenceReason = $reason
+    }
+}
+
+function Compare-PCFixerFrameCsv {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][ValidateCount(1, 15)][string[]]$BeforePath,
+        [Parameter(Mandatory)][ValidateCount(1, 15)][string[]]$AfterPath,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$BeforeContext,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$AfterContext,
+        [ValidateSet('Auto', 'PresentMon', 'Neutral')][string]$Format = 'Auto',
+        [ValidateSet('Presented', 'Displayed', 'CpuFrame')][string]$Metric = 'Presented',
+        [string]$Application,
+        [ValidateRange(1, [int]::MaxValue)][int]$BeforeProcessId,
+        [string]$BeforeSwapChain,
+        [ValidateRange(1, [int]::MaxValue)][int]$AfterProcessId,
+        [string]$AfterSwapChain
+    )
+
+    $beforeSelector = @{ Format = $Format; Metric = $Metric }
+    if ($Application) { $beforeSelector.Application = $Application }
+    $afterSelector = $beforeSelector.Clone()
+    if ($BeforeProcessId) { $beforeSelector.ProcessId = $BeforeProcessId }
+    if ($BeforeSwapChain) { $beforeSelector.SwapChain = $BeforeSwapChain }
+    if ($AfterProcessId) { $afterSelector.ProcessId = $AfterProcessId }
+    if ($AfterSwapChain) { $afterSelector.SwapChain = $AfterSwapChain }
+    $beforeMeasurements = foreach ($path in $BeforePath) { Measure-PCFixerFrameCsv -Path $path @beforeSelector }
+    $afterMeasurements = foreach ($path in $AfterPath) { Measure-PCFixerFrameCsv -Path $path @afterSelector }
+    Compare-PCFixerFrameMeasurements -Before @($beforeMeasurements) -After @($afterMeasurements) -BeforeContext $BeforeContext -AfterContext $AfterContext
+}
