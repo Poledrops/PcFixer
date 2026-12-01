@@ -63,7 +63,7 @@ function Invoke-PCFixerVerification {
     $compat = Get-PCFixerCompatibility
     if ($compat.IsAdministrator) { throw 'Test paketini standart CMD oturumunda çalıştırın.' }
     $project = Split-Path -Parent $PSScriptRoot
-    $suites = @('Assessment','Health','StorageHealth','Performance','ProcessTrace','Transactions','Drivers','ReportExport','AutomaticMaintenance','Integration','Verification')
+    $suites = @('Assessment','Health','StorageHealth','Performance','ProcessTrace','Transactions','Drivers','ReportExport','PdfReport','AutomaticMaintenance','Integration','Verification')
     $stages = $suites.Count + 2
     $step = 0
     $testDirectory = Join-Path $project 'Tests'

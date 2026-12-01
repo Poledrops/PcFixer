@@ -45,7 +45,7 @@ function Invoke-PCFixerVerificationChild {
 }
 
 $report = Invoke-PCFixerVerification
-Assert-VerificationTest ($report.Status -eq 'Partial' -and $report.TestsPassed -eq 11) 'An unavailable live provider must not appear as a failing test or a complete run.'
+Assert-VerificationTest ($report.Status -eq 'Partial' -and $report.TestsPassed -eq 12) 'An unavailable live provider must not appear as a failing test or a complete run.'
 Assert-VerificationTest ($report.LiveChecks[0].Status -eq 'Partial' -and $report.LiveChecks[1].Status -eq 'Passed') 'Live provider and counter states should be distinct.'
 $script:simulateInvalidJson = $true
 $report = Invoke-PCFixerVerification

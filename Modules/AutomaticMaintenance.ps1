@@ -69,8 +69,9 @@ function Invoke-PCFixerAutomaticMaintenance {
         }}
         @{ Name = 'Disk ve kurtarma sağlığı'; Run = {
             $state.Storage = Get-PCFixerStorageHealth
+            $sourceText = { param($value) switch ($value) { 'Available' { 'okundu' } 'Unavailable' { 'okunamadı' } default { [string]$value } } }
             @{ Status = 'Tamamlandı'; Detail = ('Disk envanteri {0} | BitLocker {1} | Geri yükleme {2}' -f
-                $state.Storage.PhysicalDisks.InventoryState, $state.Storage.BitLocker.SourceState, $state.Storage.SystemRestore.SourceState) }
+                (& $sourceText $state.Storage.PhysicalDisks.InventoryState), (& $sourceText $state.Storage.BitLocker.SourceState), (& $sourceText $state.Storage.SystemRestore.SourceState)) }
         }}
         @{ Name = 'İşlem kurtarma'; Admin = $true; Run = {
             $records = @(Restore-PCFixerInterruptedSession)
@@ -180,6 +181,14 @@ function Invoke-PCFixerAutomaticMaintenance {
         Recommendations = $(if ($null -ne $state.Profile) { $state.Profile.Recommendations })
         Findings = $(if ($null -ne $state.Health) { $state.Health.Findings })
         DriverFindings = $(if ($null -ne $state.Drivers) { $state.Drivers.Findings })
+        Context = [pscustomobject]@{
+            Profile = $state.Profile
+            Health = $state.Health
+            Storage = $state.Storage
+            Performance = $state.Performance
+            Drivers = $state.Drivers
+            Compatibility = $compatibility
+        }
     }
 }
 
