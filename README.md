@@ -87,6 +87,14 @@ pcfixer.cmd -Action AutoMaintenance -NoPdf                               & rem P
 
 `-ReportPath` `.pdf`, `.html` (tek dosya, açık/koyu tema) veya `.json` kabul eder. Klasör önceden var olmalıdır. Ayrıntılı menüden başlatılan bakım da aynı parametreleri kullanır.
 
+### Bakım geçmişi
+
+Tamamlanan her otomatik bakım, `%LOCALAPPDATA%PCFixerhistory.json` içine kimlik içermeyen kısa bir özet olarak eklenir (genel durum, uyarı sayıları, birim boş alanı, bellek). En çok 50 kayıt tutulur, durdurulan bakımlar kaydedilmez. Bir sonraki bakımda önceki ile fark tablosu gösterilir. Geçmiş yazılamazsa bakım etkilenmez.
+
+```cmd
+pcfixer.cmd -Action History -Json
+```
+
 ### Hata davranışı
 
 Bir adım hata verirse sonraki adımlar sürer, ancak ona bağlı yazma işlemleri çalışmaz. Örneğin CHKDSK başarısız olan birimde optimizasyon analizi ve CBS temizliği yapılmaz. Hata durumunda rapor `Failed` olarak işaretlenir.
@@ -115,6 +123,7 @@ Tüm komutlar `pcfixer.cmd -Action <Ad>` biçimindedir. Raporlayan komutlar `-Js
 | Disk denetimi | `-Action DiskCheck -DriveLetter C` | **Yönetici.** CHKDSK durum taraması |
 | Optimizasyon analizi | `-Action DiskOptimization -DriveLetter C` | **Yönetici.** Uygun yerel NTFS birimlerinde `defrag /A` analizi |
 | Bütünlük denetimi | `-Action Integrity` | **Yönetici.** DISM `/ScanHealth`, `/CheckHealth` ve SFC `/verifyonly` |
+| Bakım geçmişi | `-Action History -Json` | Önceki bakımların özeti (en çok 50 kayıt) |
 | Sürücü durumu | `-Action Drivers -Json` | Ekran, ağ, ses, Bluetooth ve depolama sürücülerinin sağlayıcı, sürüm, tarih, yaş ve imza durumu. Aygıt kimliği toplanmaz. |
 | Bileşen deposu | `-Action ComponentStore` | **Yönetici.** DISM bileşen deposu boyutu ve bakım önerisi |
 | Temizlik önizleme | `-Action CleanupPreview` | Sıkıştırmaya aday eski CBS günlükleri |
