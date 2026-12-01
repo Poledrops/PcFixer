@@ -62,13 +62,34 @@ Standart CMD'de donanım, güvenlik, depolama ve performans ölçümleri ile tem
 
 Yönetici gerektiren adımlar standart CMD'de `Atlandı` olarak raporlanır.
 
-### Raporu dosyaya kaydetme
+### PDF raporu
+
+Bakım bittiğinde PCFixer kurumsal düzenli bir **PDF raporunu masaüstüne** kaydeder: `PCFixer-Bakim-Raporu-yyyyMMdd-HHmmss.pdf`. Rapor A4, Türkçe karakterli ve sayfa numaralıdır. İçeriği:
+
+1. Genel değerlendirme (sağlıklı / uyarı / kritik) ve özet kartları
+2. Bakım adımları ve durum dağılımı grafiği
+3. Sistem özeti, bellek ve disk doluluğu
+4. Performans ölçümü (işlemci, disk hızı, kullanılabilir bellek grafikleri)
+5. Güvenlik ve kararlılık (Defender, güvenlik duvarı, olay sinyalleri)
+6. Sürücü durumu
+7. Öneriler
+
+Değerlendirme kuralları: Defender veya güvenlik duvarı kapalıysa **kritik**. Boş alan %10 altındaysa kritik, %20 altındaysa **uyarı**. Bellek kullanılabilirliği %10 altında veya commit %85 üstündeyse uyarı. Donanım, disk, güç veya çökme olayı ile imzasız sürücü uyarıdır.
+
+PDF, Windows ile gelen Microsoft Edge'in başsız modu ile üretilir, ek yazılım gerekmez. Edge yoksa veya PDF oluşturulamazsa bakım başarısız sayılmaz, bir uyarı yazılır. Mevcut bir dosyanın üzerine **yazılmaz**. Rapor bilgisayar adı, hesap adı veya donanım kimliği içermez. Standart oturumda DISM, SFC ve CHKDSK çalışmadığı için raporda `Atlandı` görünür.
 
 ```cmd
-pcfixer.cmd -Action AutoMaintenance -ReportPath "C:\Raporlar\bakim.html"
+pcfixer.cmd -Action AutoMaintenance                                      & rem PDF masaüstüne
+pcfixer.cmd -Action AutoMaintenance -ReportPath "C:\Raporlar\bakim.pdf"  & rem PDF istenen yola
+pcfixer.cmd -Action AutoMaintenance -ReportPath "C:\Raporlar\bakim.html" & rem HTML/JSON + masaüstü PDF
+pcfixer.cmd -Action AutoMaintenance -NoPdf                               & rem PDF üretme
 ```
 
-`-ReportPath` `.html` (tek dosya, açık/koyu tema) veya `.json` kabul eder. Klasör önceden var olmalıdır. Mevcut bir dosyanın üzerine **yazılmaz**. Rapor bilgisayar adı, hesap adı veya donanım kimliği içermez. Yalnızca Windows sürümünü, adım sonuçlarını, güvenlik ve sürücü bulgularını ve önerileri yazar. Ayrıntılı menüden başlatılan bakım da aynı parametreyi kullanır. Bir adım hata verirse sonraki adımlar sürer, ancak ona bağlı yazma işlemleri çalışmaz. Örneğin CHKDSK başarısız olan birimde optimizasyon analizi ve CBS temizliği yapılmaz. Hata durumunda rapor `Failed` olarak işaretlenir.
+`-ReportPath` `.pdf`, `.html` (tek dosya, açık/koyu tema) veya `.json` kabul eder. Klasör önceden var olmalıdır. Ayrıntılı menüden başlatılan bakım da aynı parametreleri kullanır.
+
+### Hata davranışı
+
+Bir adım hata verirse sonraki adımlar sürer, ancak ona bağlı yazma işlemleri çalışmaz. Örneğin CHKDSK başarısız olan birimde optimizasyon analizi ve CBS temizliği yapılmaz. Hata durumunda rapor `Failed` olarak işaretlenir.
 
 Çalışırken **0** güvenli durdurmayı ister. Etkin Windows komutu veya geri alınabilir işlem tamamlanınca sonraki adımlara geçilmeden çıkılır.
 
@@ -212,7 +233,7 @@ Test dosyalarını tek tek çalıştırmak için (Windows PowerShell 5.1):
 for %f in (Tests\*.Tests.ps1) do powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "%f"
 ```
 
-Her test dosyası geçince bir "passed" satırı yazar ve 0 ile çıkar. Kapsam: değerlendirme, sağlık, depolama, performans, süreç izleme, işlem günlüğü, sürücü, rapor dışa aktarma, otomatik bakım, bütünleşme (CMD, JSON, CSV, NTFS) ve doğrulama.
+Her test dosyası geçince bir "passed" satırı yazar ve 0 ile çıkar. Kapsam: değerlendirme, sağlık, depolama, performans, süreç izleme, işlem günlüğü, sürücü, rapor dışa aktarma, PDF rapor, otomatik bakım, bütünleşme (CMD, JSON, CSV, NTFS) ve doğrulama.
 
 ## Bilinen sınırlar
 

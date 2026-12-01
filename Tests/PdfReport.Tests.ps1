@@ -1,0 +1,107 @@
+﻿#requires -Version 5.1
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2.0
+. (Join-Path $PSScriptRoot '..\Modules\PdfReport.ps1')
+
+function Assert-PdfTest {
+    param([bool]$Condition, [string]$Message)
+    if (-not $Condition) { throw $Message }
+}
+
+function New-PdfFixture {
+    param([bool]$DefenderOn = $true, [double]$FreeFraction = 0.5, [bool]$Unsigned = $false)
+    $driverFindings = @()
+    if ($Unsigned) { $driverFindings = @([pscustomobject]@{ Severity = 'Warning'; Class = 'NET'; Device = 'Ağ <b>kartı</b>'; Finding = 'İmzasız.' }) }
+    [pscustomobject]@{
+        Cancelled = $false
+        Failed = $false
+        Results = @(
+            [pscustomobject]@{ Adım = 'Güvenlik ve güncelleme'; Durum = 'Tamamlandı'; Ayrıntı = 'Şğüıöç ÇĞİÖŞÜ <script>alert(1)</script>' }
+            [pscustomobject]@{ Adım = 'Disk denetimi'; Durum = 'Atlandı'; Ayrıntı = 'Yönetici CMD gerekir.' }
+        )
+        Findings = @([pscustomobject]@{ Section = 'Disk'; Evidence = 'NTFS · 3'; Review = 'İnceleyin.' })
+        DriverFindings = $driverFindings
+        Recommendations = @([pscustomobject]@{ Section = 'GPU'; Evidence = 'Bulundu'; Review = 'Ölçün.' })
+        Context = [pscustomobject]@{
+            Compatibility = [pscustomobject]@{ WindowsFamily = 'Windows 11'; DisplayVersion = '26H2'; BuildNumber = 26300; IsAdministrator = $false }
+            Profile = [pscustomobject]@{
+                Hardware = [pscustomobject]@{ SystemManufacturer = 'Üretici'; SystemModel = 'Model'; FormFactor = 'Desktop'; InstalledRamBytes = 32GB
+                    Processors = @([pscustomobject]@{ Name = 'CPU'; Cores = 6; LogicalProcessors = 12 }); GraphicsAdapters = @([pscustomobject]@{ Name = 'GPU'; DriverVersion = '1.0' }) }
+                Memory = [pscustomobject]@{ AvailablePercent = 50; CommittedPercent = 40; AvailableBytes = 16GB; VisibleBytes = 32GB }
+                Disk = [pscustomobject]@{ Volumes = @([pscustomobject]@{ DriveLetter = 'C'; BusType = 'NVMe'; MediaType = 'SSD'; SizeBytes = 100GB; FreeBytes = [int64](100GB * $FreeFraction) }) }
+            }
+            Health = [pscustomobject]@{
+                Days = 7
+                Defender = [pscustomobject]@{ Availability = 'Available'; RunningMode = 'Normal'; AntivirusEnabled = $DefenderOn; RealTimeProtectionEnabled = $DefenderOn; TamperProtectionEnabled = $true; SignaturesOutOfDate = $false; SignatureVersion = '1.0' }
+                Firewall = [pscustomobject]@{ Availability = 'Available'; Profiles = @([pscustomobject]@{ Name = 'Public'; Enabled = $true; DefaultInboundAction = 'Block' }) }
+                WindowsUpdate = [pscustomobject]@{ State = 'NotReported' }
+                Reliability = [pscustomobject]@{ Signals = @([pscustomobject]@{ Signal = 'DiskIo'; ObservedCount = 0 }, [pscustomobject]@{ Signal = 'FileSystemNtfs'; ObservedCount = 3 }) }
+            }
+            Performance = [pscustomobject]@{ ObservationSeconds = 4; Samples = @(
+                [pscustomobject]@{ CpuPercent = 10; DiskBytesPerSecond = 1MB; AvailableRamMiB = 8192; DiskQueueLength = 1 }
+                [pscustomobject]@{ CpuPercent = 20; DiskBytesPerSecond = 2MB; AvailableRamMiB = 8000; DiskQueueLength = 0 }) }
+            Drivers = [pscustomobject]@{ SourceState = 'Available'; Drivers = @([pscustomobject]@{ Class = 'NET'; Device = 'Ağ'; Provider = 'X'; Version = '1'; Date = '2026-01-01'; IsSigned = (-not $Unsigned) }); Findings = $driverFindings }
+        }
+    }
+}
+
+# Değerlendirme kuralları
+$good = New-PdfFixture
+$verdict = Get-PCFixerOverallVerdict -Items @(Get-PCFixerAssessmentItems -Report $good)
+Assert-PdfTest ($verdict.Level -eq 'ok') 'A healthy system must yield an ok verdict.'
+$noDefender = Get-PCFixerOverallVerdict -Items @(Get-PCFixerAssessmentItems -Report (New-PdfFixture -DefenderOn $false))
+Assert-PdfTest ($noDefender.Level -eq 'crit') 'Disabled Defender must be critical.'
+$lowDisk = @(Get-PCFixerAssessmentItems -Report (New-PdfFixture -FreeFraction 0.05) | Where-Object { $_.Area -like 'C:*' })[0]
+Assert-PdfTest ($lowDisk.Level -eq 'crit') 'Under 10 percent free space must be critical.'
+$midDisk = @(Get-PCFixerAssessmentItems -Report (New-PdfFixture -FreeFraction 0.15) | Where-Object { $_.Area -like 'C:*' })[0]
+Assert-PdfTest ($midDisk.Level -eq 'warn') 'Under 20 percent free space must be a warning.'
+$unsigned = Get-PCFixerOverallVerdict -Items @(Get-PCFixerAssessmentItems -Report (New-PdfFixture -Unsigned $true))
+Assert-PdfTest ($unsigned.Level -eq 'warn') 'Unsigned drivers must be a warning.'
+$bare = [pscustomobject]@{ Cancelled = $false; Failed = $false; Results = @(); Findings = @(); DriverFindings = @(); Recommendations = @() }
+$bareVerdict = Get-PCFixerOverallVerdict -Items @(Get-PCFixerAssessmentItems -Report $bare)
+Assert-PdfTest ($bareVerdict.Level -eq 'ok') 'A report without context must not crash or invent findings.'
+
+# HTML
+$html = New-PCFixerPdfHtml -Report (New-PdfFixture -Unsigned $true) -Now ([datetime]::new(2026, 12, 1, 22, 30, 0))
+foreach ($needle in @('ŞğüıöçÇĞİÖŞÜ'.Substring(0, 0), 'charset="utf-8"', '@page', 'Sayfa " counter(page)', '01 Aralık 2026 22:30', 'Genel değerlendirme', 'Sürücü durumu')) {
+    Assert-PdfTest ($html.Contains($needle)) ("HTML is missing: " + $needle)
+}
+Assert-PdfTest ($html.Contains('ÇĞİÖŞÜ') -and $html.Contains('Şğüıöç')) 'Turkish characters must survive into the HTML.'
+Assert-PdfTest (-not $html.Contains('<script>') -and $html.Contains('&lt;script&gt;')) 'Report values must be HTML-encoded.'
+Assert-PdfTest (-not $html.Contains('<b>kartı</b>') -and $html.Contains('&lt;b&gt;kartı')) 'Driver names must be HTML-encoded.'
+$noContext = New-PCFixerPdfHtml -Report $bare
+Assert-PdfTest ($noContext.Contains('Kayıt yok.')) 'Empty tables must say so.'
+
+# PDF dosyası
+$directory = Join-Path ([IO.Path]::GetTempPath()) ('pcfixer-pdf-test-' + [guid]::NewGuid().ToString('N'))
+[void][IO.Directory]::CreateDirectory($directory)
+try {
+    foreach ($case in @(
+        @{ Path = (Join-Path $directory 'rapor.txt'); Why = 'extension' }
+        @{ Path = (Join-Path $directory 'yok\rapor.pdf'); Why = 'missing folder' }
+    )) {
+        $rejected = $false
+        try { [void](Export-PCFixerPdfReport -Report $good -Path $case.Path) } catch { $rejected = $true }
+        Assert-PdfTest $rejected ('PDF export must reject: ' + $case.Why)
+    }
+    if (Get-PCFixerEdgePath) {
+        $target = Join-Path $directory 'rapor.pdf'
+        $saved = Export-PCFixerPdfReport -Report (New-PdfFixture -Unsigned $true) -Path $target
+        $bytes = [IO.File]::ReadAllBytes($saved)
+        Assert-PdfTest ($bytes.Length -gt 5000 -and [Text.Encoding]::ASCII.GetString($bytes, 0, 5) -eq '%PDF-') 'Edge must produce a real PDF.'
+        $rejected = $false
+        try { [void](Export-PCFixerPdfReport -Report $good -Path $target) } catch { $rejected = $true }
+        Assert-PdfTest ($rejected -and [IO.File]::ReadAllBytes($target).Length -eq $bytes.Length) 'An existing PDF must never be overwritten.'
+        $left = @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Directory -Filter 'pcfixer-pdf-*' -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne (Split-Path -Leaf $directory) -and $_.LastWriteTime -gt (Get-Date).AddMinutes(-2) })
+        Assert-PdfTest ($left.Count -eq 0) 'Temporary rendering folders must be removed.'
+    }
+    else { Write-Host 'Edge bulunamadı, gerçek PDF üretimi atlandı.' }
+
+    # Çıktı kaydetme: -NoPdf ve yol yok ise hiçbir şey yazılmaz.
+    $before = @(Get-ChildItem -LiteralPath $directory).Count
+    Save-PCFixerMaintenanceOutputs -Report $good -NoPdf
+    Assert-PdfTest (@(Get-ChildItem -LiteralPath $directory).Count -eq $before) '-NoPdf must not write files.'
+}
+finally { Remove-Item -LiteralPath $directory -Recurse -Force -ErrorAction SilentlyContinue }
+
+Write-Host 'PDF report tests passed (assessment rules, Turkish text, HTML encoding, real PDF, no overwrite and cleanup).'

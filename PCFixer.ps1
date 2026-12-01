@@ -5,6 +5,7 @@ param(
         'Integrity','ComponentStore','Status','Recover','Undo','Health','StorageHealth','FullAudit','ProcessTrace','Verify','AutoMaintenance','Drivers')]
     [string]$Action = 'Menu',
     [string]$ReportPath,
+    [switch]$NoPdf,
     [string]$Path,
     [string]$Manifest,
     [string]$Application,
@@ -32,7 +33,7 @@ if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion -lt [v
 $windowsModules = Join-Path $PSHOME 'Modules'
 $machineModules = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'WindowsPowerShell\Modules'
 $env:PSModulePath = "$windowsModules;$machineModules"
-foreach ($module in @('Assessment','Health','StorageHealth','Performance','ProcessTrace','Transactions','Interface','Maintenance','Drivers','ReportExport','AutomaticMaintenance','PowerTrial','Verification','Menu')) {
+foreach ($module in @('Assessment','Health','StorageHealth','Performance','ProcessTrace','Transactions','Interface','Maintenance','Drivers','ReportExport','PdfReport','AutomaticMaintenance','PowerTrial','Verification','Menu')) {
     . (Join-Path $PSScriptRoot ("Modules\{0}.ps1" -f $module))
 }
 
@@ -42,7 +43,8 @@ PCFixer  |  Windows 10 / Windows 11
 
 pcfixer.cmd                                  Renkli etkileşimli menü
 pcfixer.cmd -Action AutoMaintenance           Güvenlik kontrollü otomatik bakım
-pcfixer.cmd -Action AutoMaintenance -ReportPath "C:\Raporlar\bakim.html"   Raporu .html veya .json kaydet
+                                              Bakım sonunda PDF raporu masaüstüne kaydedilir (-NoPdf ile kapatılır)
+pcfixer.cmd -Action AutoMaintenance -ReportPath "C:\Raporlar\bakim.pdf"    Raporu .pdf, .html veya .json kaydet
 pcfixer.cmd -Action Drivers -Json             Ekran, ağ, ses, Bluetooth ve depolama sürücüleri
 pcfixer.cmd -Action Profile -Json             Donanım, RAM, disk, ağ ve başlangıç profili
 pcfixer.cmd -Action Performance -Json         Gerçek Windows sayaçları
@@ -87,10 +89,7 @@ function Invoke-PCFixerAction {
         'AutoMaintenance' {
             $report = Invoke-PCFixerAutomaticMaintenance -EventDays $EventDays -ProbeGateway:$ProbeGateway
             Write-PCFixerAutomaticReport $report
-            if ($ReportPath) {
-                $saved = Export-PCFixerMaintenanceReport -Report $report -Path $ReportPath
-                Write-Host ('Rapor kaydedildi: {0}' -f $saved) -ForegroundColor Cyan
-            }
+            Save-PCFixerMaintenanceOutputs -Report $report -ReportPath $ReportPath -NoPdf:$NoPdf
             if ($report.Failed) { exit 1 }
         }
         'Drivers' { Write-PCFixerReport (Get-PCFixerDriverAssessment) -Json:$Json }
@@ -299,10 +298,7 @@ function Show-PCFixerMenu {
                 try {
                     $report = Invoke-PCFixerAutomaticMaintenance -EventDays $EventDays -ProbeGateway:$ProbeGateway -StopRequested ${function:Test-PCFixerMaintenanceStopKey}
                     Write-PCFixerAutomaticReport $report
-                    if ($ReportPath) {
-                        $saved = Export-PCFixerMaintenanceReport -Report $report -Path $ReportPath
-                        Write-Host ('Rapor kaydedildi: {0}' -f $saved) -ForegroundColor Cyan
-                    }
+                    Save-PCFixerMaintenanceOutputs -Report $report -ReportPath $ReportPath -NoPdf:$NoPdf
                     if ($report.Cancelled) { return }
                 }
                 catch { Write-Host $_.Exception.Message -ForegroundColor Red }
