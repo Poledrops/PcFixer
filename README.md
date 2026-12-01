@@ -210,3 +210,7 @@ Her test dosyası geçince bir "passed" satırı yazar ve 0 ile çıkar. Kapsam:
 - Standart kullanıcıyla birleşik denetim Defender, güvenlik duvarı, Windows Update, olay günlüğü ve iki fiziksel disk verisi aldı. BitLocker ve Sistem Geri Yükleme sağlayıcıları o oturumda erişilemedi.
 - Hata ve kurtarma testleri sentetik değişiklikler kullanır. NTFS testi geçici dosyada gerçek sıkıştırma ve geri açmayı sınar.
 - **Doğrulanmadı:** canlı yönetici işlemi, Windows 10 ve gerçek bir A/B oyun kazanımı.
+
+## Lisans
+
+[MIT](LICENSE)
