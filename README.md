@@ -3,7 +3,7 @@
 Windows 10 ve Windows 11 için Türkçe, güvenlik odaklı bakım ve tanı aracı. Sistem sağlığını ölçer, raporlar ve yalnızca tam geri alınabilen iki değişiklik yapar. Oyun performansını kare süreleri üzerinden karşılaştırır.
 
 - **Bağımlılık yok.** Windows PowerShell 5.1 ve `pcfixer.cmd` yeterlidir. Kurulum, paket yöneticisi ve arka plan hizmeti gerekmez.
-- **Önce ölç, sonra değiştir.** Varsayılan davranış salt okunurdur. Yazma işlemleri yönetici yetkisi, doğrulanmış geri yükleme noktası ve işlem günlüğü ister.
+- **Önce ölç, sonra değiştir.** Tanı işlemleri salt okunurdur. `pcfixer.cmd` yönetici olarak açılır (UAC onayı ister). Yazma işlemleri ayrıca doğrulanmış geri yükleme noktası ve işlem günlüğü ister, yalnızca tam geri alınabilen değişiklikler yapılır.
 - **Her adım raporlanır.** Atlanan adımların nedeni rapora yazılır.
 
 ## İçindekiler
@@ -19,7 +19,7 @@ Windows 10 ve Windows 11 için Türkçe, güvenlik odaklı bakım ve tanı arac�
 
 ## Hızlı başlangıç
 
-**Gereksinimler:** Windows 10 veya 11, Windows PowerShell 5.1 (Windows ile birlikte gelir). Yönetici gerektiren işlemler için yönetici olarak açılmış CMD.
+**Gereksinimler:** Windows 10 veya 11, Windows PowerShell 5.1 (Windows ile birlikte gelir). `pcfixer.cmd` yönetici yetkisini kendisi ister, elle yönetici CMD açmanız gerekmez.
 
 ```cmd
 git clone https://github.com/Poledrops/PcFixer.git
@@ -45,7 +45,7 @@ Başlatıcı `RemoteSigned` politikasını yalnızca kendi PowerShell işleminde
 pcfixer.cmd -Action AutoMaintenance
 ```
 
-Standart CMD'de donanım, güvenlik, depolama ve performans ölçümleri ile temizlik önizlemesi çalışır. Yönetici CMD'de ek olarak yarım kalan işlemlerin kurtarılması, Windows bütünlük ve disk taramaları yapılır. Adımlar şu sırayla çalışır:
+Yönetici yükseltmesi atlandığında (`PCFIXER_NO_ELEVATE=1`) standart CMD'de donanım, güvenlik, depolama ve performans ölçümleri ile temizlik önizlemesi çalışır. Yönetici CMD'de ek olarak yarım kalan işlemlerin kurtarılması, Windows bütünlük ve disk taramaları yapılır. Adımlar şu sırayla çalışır:
 
 | # | Adım | Yönetici | Not |
 | --- | --- | --- | --- |
@@ -63,7 +63,7 @@ Standart CMD'de donanım, güvenlik, depolama ve performans ölçümleri ile tem
 | 12 | Geri alınabilir CBS temizliği | Kısmen | Standart CMD'de yalnızca önizleme. Yönetici CMD'de 4, 6, 7 ve sistem diski denetimi tamamlanmışsa ve yeniden başlatma beklenmiyorsa uygulanır. Güncelleme durumu yazma anında bir kez daha denetlenir. |
 | 13 | Onarım ve FPS ayarı | - | Her zaman atlanır. Genel onarım tam geri alma, kalıcı FPS ayarı oyun A/B ölçümü gerektirir. |
 
-Yönetici gerektiren adımlar standart CMD'de `Atlandı` olarak raporlanır.
+Yönetici gerektiren adımlar, yükseltme atlanan standart oturumlarda `Atlandı` olarak raporlanır.
 
 ### PDF raporu
 
@@ -79,7 +79,7 @@ Bakım bittiğinde PCFixer kurumsal düzenli bir **PDF raporunu masaüstüne** k
 
 Değerlendirme kuralları: Defender veya güvenlik duvarı kapalıysa **kritik**. Boş alan %10 altındaysa kritik, %20 altındaysa **uyarı**. Bellek kullanılabilirliği %10 altında veya commit %85 üstündeyse uyarı. Donanım, disk, güç veya çökme olayı ile imzasız sürücü uyarıdır.
 
-PDF, Windows ile gelen Microsoft Edge'in başsız modu ile üretilir, ek yazılım gerekmez. Edge yoksa veya PDF oluşturulamazsa bakım başarısız sayılmaz, bir uyarı yazılır. Mevcut bir dosyanın üzerine **yazılmaz**. Rapor bilgisayar adı, hesap adı veya donanım kimliği içermez. Standart oturumda DISM, SFC ve CHKDSK çalışmadığı için raporda `Atlandı` görünür.
+PDF, Windows ile gelen Microsoft Edge'in başsız modu ile üretilir, ek yazılım gerekmez. Edge yoksa veya PDF oluşturulamazsa bakım başarısız sayılmaz, bir uyarı yazılır. Mevcut bir dosyanın üzerine **yazılmaz**. Rapor bilgisayar adı, hesap adı veya donanım kimliği içermez. Yükseltmenin atlandığı standart oturumda DISM, SFC ve CHKDSK çalışmadığı için raporda `Atlandı` görünür.
 
 ```cmd
 pcfixer.cmd -Action AutoMaintenance                                      & rem PDF masaüstüne
