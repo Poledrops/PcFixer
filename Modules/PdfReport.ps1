@@ -124,6 +124,16 @@ function Get-PCFixerAssessmentItems {
     elseif ($stale.Count -gt 0) { Add-Item 'info' 'Sürücüler' ('{0} sürücü 2 yıldan eski. Yaş tek başına hata değildir.' -f $stale.Count) }
     else { Add-Item 'ok' 'Sürücüler' 'İmzasız veya eski sürücü bulunmadı.' }
 
+    $battery = Get-PCFixerProp $context 'Battery'
+    if ((Get-PCFixerProp $battery 'SourceState') -eq 'Available') {
+        $cell = @(Get-PCFixerList $battery 'Batteries')[0]
+        $wear = Get-PCFixerProp $cell 'WearPercent'
+        $batteryWarn = @(@(Get-PCFixerList $battery 'Findings') | Where-Object { (Get-PCFixerProp $_ 'Severity') -eq 'Warning' })
+        if ($null -eq $wear) { Add-Item 'info' 'Pil' 'Pil kapasitesi okunamadı.' }
+        elseif ($batteryWarn.Count -gt 0) { Add-Item 'warn' 'Pil' ('Pil kapasitesi tasarım değerinin %{0} altında. Değişim düşünülebilir.' -f (Format-PCFixerNumber $wear 'N0')) }
+        else { Add-Item 'ok' 'Pil' ('Pil sağlığı %{0}.' -f (Format-PCFixerNumber (Get-PCFixerProp $cell 'HealthPercent') 'N0')) }
+    }
+
     $failed = @(@(Get-PCFixerList $Report 'Results') | Where-Object { (Get-PCFixerProp $_ 'Durum') -eq 'Hata' })
     if ($failed.Count -gt 0) { Add-Item 'crit' 'Bakım adımları' ('{0} adım hata verdi: {1}.' -f $failed.Count, ((@($failed | ForEach-Object { Get-PCFixerProp $_ 'Adım' })) -join ', ')) }
     $items.ToArray()
@@ -430,6 +440,17 @@ tr { break-inside: avoid; } tbody tr:nth-child(even) td { background: var(--soft
     if ($driverFindingRows.Count) {
         [void]$html.Append('<h3>Sürücü bulguları</h3>')
         [void]$html.Append((ConvertTo-PCFixerPdfTable -Headers @('Önem', 'Aygıt', 'Bulgu') -NoWrap @(0) -Rows $driverFindingRows))
+    }
+
+    $batteryInfo = Get-PCFixerProp $context 'Battery'
+    if ((Get-PCFixerProp $batteryInfo 'SourceState') -eq 'Available') {
+        $batteryRows = @(@(Get-PCFixerList $batteryInfo 'Batteries') | ForEach-Object { , @(
+            $(if ($null -ne (Get-PCFixerProp $_ 'ChargePercent')) { '%' + (Get-PCFixerProp $_ 'ChargePercent') } else { '-' }),
+            $(if ($null -ne (Get-PCFixerProp $_ 'HealthPercent')) { '%' + (Format-PCFixerNumber (Get-PCFixerProp $_ 'HealthPercent') 'N0') } else { '-' }),
+            $(if ($null -ne (Get-PCFixerProp $_ 'WearPercent')) { '%' + (Format-PCFixerNumber (Get-PCFixerProp $_ 'WearPercent') 'N0') } else { '-' }),
+            $(if ($null -ne (Get-PCFixerProp $_ 'CycleCount')) { [string](Get-PCFixerProp $_ 'CycleCount') } else { '-' })) })
+        [void]$html.Append('<h3>Pil durumu</h3>')
+        [void]$html.Append((ConvertTo-PCFixerPdfTable -Headers @('Şarj', 'Sağlık', 'Aşınma', 'Döngü') -NoWrap @(0, 1, 2, 3) -Rows $batteryRows))
     }
 
     # Öneriler

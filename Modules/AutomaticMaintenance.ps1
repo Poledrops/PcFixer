@@ -38,6 +38,7 @@ function Invoke-PCFixerAutomaticMaintenance {
         Storage = $null
         Performance = $null
         Drivers = $null
+        Battery = $null
         Cleanup = $null
         EligibleVolumes = @()
         CheckedVolumes = @()
@@ -133,6 +134,16 @@ function Invoke-PCFixerAutomaticMaintenance {
             }
             @{ Status = 'Tamamlandı'; Detail = ('{0} sürücü | {1} bulgu' -f @($state.Drivers.Drivers).Count, @($state.Drivers.Findings).Count) }
         }}
+        @{ Name = 'Pil sağlığı'; Run = {
+            $state.Battery = Get-PCFixerBatteryAssessment
+            switch ($state.Battery.SourceState) {
+                'NoBattery' { return @{ Status = 'Atlandı'; Detail = 'Bu bilgisayarda pil yok.' } }
+                'Unavailable' { return @{ Status = 'Atlandı'; Detail = 'Pil bilgisi okunamadı.' } }
+            }
+            $battery = @($state.Battery.Batteries)[0]
+            $detail = if ($null -ne $battery.WearPercent) { 'Aşınma %{0} | {1} bulgu' -f $battery.WearPercent, @($state.Battery.Findings).Count } else { 'Kapasite okunamadı.' }
+            @{ Status = 'Tamamlandı'; Detail = $detail }
+        }}
         @{ Name = 'Geri alınabilir CBS temizliği'; Run = {
             $preview = Get-PCFixerCleanupPreview
             if (-not $preview.Available) { return @{ Status = 'Atlandı'; Detail = $preview.Detail } }
@@ -187,6 +198,7 @@ function Invoke-PCFixerAutomaticMaintenance {
             Storage = $state.Storage
             Performance = $state.Performance
             Drivers = $state.Drivers
+            Battery = $state.Battery
             Compatibility = $compatibility
         }
     }
