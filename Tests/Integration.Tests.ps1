@@ -4,6 +4,7 @@ Set-StrictMode -Version 2.0
 
 $project = Split-Path -Parent $PSScriptRoot
 $launcher = Join-Path $project 'pcfixer.cmd'
+$env:PCFIXER_NO_ELEVATE = '1'
 . (Join-Path $project 'Modules\Maintenance.ps1')
 . (Join-Path $project 'Modules\Performance.ps1')
 . (Join-Path $project 'Modules\Menu.ps1')
