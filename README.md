@@ -57,8 +57,9 @@ Standart CMD'de donanım, güvenlik, depolama ve performans ölçümleri ile tem
 | 8 | Disk denetimi | Evet | Uygun yerel birimlerde salt okunur CHKDSK. |
 | 9 | Disk optimizasyon analizi | Evet | Yalnızca 8. adımı geçen birimlerde analiz. Değişiklik yapmaz. |
 | 10 | Sürücü durumu | Hayır | Ekran, ağ, ses, Bluetooth ve depolama sürücülerinin sürüm, tarih ve imza durumu. İmzasız veya 2 yıldan eski sürücüler rapora yazılır, hiçbir şey değiştirilmez. |
-| 11 | Geri alınabilir CBS temizliği | Kısmen | Standart CMD'de yalnızca önizleme. Yönetici CMD'de 4, 6, 7 ve sistem diski denetimi tamamlanmışsa ve yeniden başlatma beklenmiyorsa uygulanır. Güncelleme durumu yazma anında bir kez daha denetlenir. |
-| 12 | Onarım ve FPS ayarı | - | Her zaman atlanır. Genel onarım tam geri alma, kalıcı FPS ayarı oyun A/B ölçümü gerektirir. |
+| 11 | Pil sağlığı | Hayır | Dizüstünde tasarım kapasitesine göre aşınma ve döngü sayısı. Pil yoksa `Atlandı`. Aşınma %30 ve üzerinde PDF'te uyarıdır. |
+| 12 | Geri alınabilir CBS temizliği | Kısmen | Standart CMD'de yalnızca önizleme. Yönetici CMD'de 4, 6, 7 ve sistem diski denetimi tamamlanmışsa ve yeniden başlatma beklenmiyorsa uygulanır. Güncelleme durumu yazma anında bir kez daha denetlenir. |
+| 13 | Onarım ve FPS ayarı | - | Her zaman atlanır. Genel onarım tam geri alma, kalıcı FPS ayarı oyun A/B ölçümü gerektirir. |
 
 Yönetici gerektiren adımlar standart CMD'de `Atlandı` olarak raporlanır.
 
@@ -71,7 +72,7 @@ Bakım bittiğinde PCFixer kurumsal düzenli bir **PDF raporunu masaüstüne** k
 3. Sistem özeti, bellek ve disk doluluğu
 4. Performans ölçümü (işlemci, disk hızı, kullanılabilir bellek grafikleri)
 5. Güvenlik ve kararlılık (Defender, güvenlik duvarı, olay sinyalleri)
-6. Sürücü durumu
+6. Sürücü durumu (pil varsa pil durumu dahil)
 7. Öneriler
 
 Değerlendirme kuralları: Defender veya güvenlik duvarı kapalıysa **kritik**. Boş alan %10 altındaysa kritik, %20 altındaysa **uyarı**. Bellek kullanılabilirliği %10 altında veya commit %85 üstündeyse uyarı. Donanım, disk, güç veya çökme olayı ile imzasız sürücü uyarıdır.

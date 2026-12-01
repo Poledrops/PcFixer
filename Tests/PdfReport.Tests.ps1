@@ -61,6 +61,21 @@ $bare = [pscustomobject]@{ Cancelled = $false; Failed = $false; Results = @(); F
 $bareVerdict = Get-PCFixerOverallVerdict -Items @(Get-PCFixerAssessmentItems -Report $bare)
 Assert-PdfTest ($bareVerdict.Level -eq 'ok') 'A report without context must not crash or invent findings.'
 
+# Pil
+function New-BatteryReport { param([double]$Wear)
+    $r = New-PdfFixture
+    $r.Context | Add-Member -NotePropertyName Battery -NotePropertyValue ([pscustomobject]@{ SourceState = 'Available'
+        Batteries = @([pscustomobject]@{ ChargePercent = 80; HealthPercent = 100 - $Wear; WearPercent = $Wear; CycleCount = 321 })
+        Findings = @($(if ($Wear -ge 30) { [pscustomobject]@{ Severity = 'Warning'; Finding = 'x' } }))
+    })
+    $r
+}
+Assert-PdfTest (@(Get-PCFixerAssessmentItems -Report (New-BatteryReport 40) | Where-Object { $_.Area -eq 'Pil' -and $_.Level -eq 'warn' }).Count -eq 1) 'Heavy battery wear must warn.'
+Assert-PdfTest (@(Get-PCFixerAssessmentItems -Report (New-BatteryReport 5) | Where-Object { $_.Area -eq 'Pil' -and $_.Level -eq 'ok' }).Count -eq 1) 'A healthy battery must be ok.'
+Assert-PdfTest (@(Get-PCFixerAssessmentItems -Report $good | Where-Object Area -eq 'Pil').Count -eq 0) 'Desktops must not show a battery item.'
+$batteryHtml = New-PCFixerPdfHtml -Report (New-BatteryReport 40)
+Assert-PdfTest ($batteryHtml.Contains('Pil durumu') -and $batteryHtml.Contains('321') -and -not (New-PCFixerPdfHtml -Report $good).Contains('Pil durumu')) 'Battery section must appear only when a battery exists.'
+
 # HTML
 $html = New-PCFixerPdfHtml -Report (New-PdfFixture -Unsigned $true) -Now ([datetime]::new(2026, 12, 1, 22, 30, 0))
 foreach ($needle in @('ŞğüıöçÇĞİÖŞÜ'.Substring(0, 0), 'charset="utf-8"', '@page', 'Sayfa " counter(page)', '01 Aralık 2026 22:30', 'Genel değerlendirme', 'Sürücü durumu')) {
