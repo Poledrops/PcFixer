@@ -125,6 +125,7 @@ Tüm komutlar `pcfixer.cmd -Action <Ad>` biçimindedir. Raporlayan komutlar `-Js
 | Bütünlük denetimi | `-Action Integrity` | **Yönetici.** DISM `/ScanHealth`, `/CheckHealth` ve SFC `/verifyonly` |
 | Bakım geçmişi | `-Action History -Json` | Önceki bakımların özeti (en çok 50 kayıt) |
 | Sürücü durumu | `-Action Drivers -Json` | Ekran, ağ, ses, Bluetooth ve depolama sürücülerinin sağlayıcı, sürüm, tarih, yaş ve imza durumu. Aygıt kimliği toplanmaz. |
+| Pil sağlığı | `-Action Battery -Json` | **Dizüstü.** Tasarım ve tam şarj kapasitesinden aşınma yüzdesi, döngü sayısı. %15 üstü bilgi, %30 üstü uyarı. Masaüstünde `NoBattery` döner. Seri numarası toplanmaz. |
 | Bileşen deposu | `-Action ComponentStore` | **Yönetici.** DISM bileşen deposu boyutu ve bakım önerisi |
 | Temizlik önizleme | `-Action CleanupPreview` | Sıkıştırmaya aday eski CBS günlükleri |
 | Alan kazanımı | `-Action Cleanup` | **Yönetici.** Uygun CBS günlüklerinde yerinde NTFS sıkıştırma |
