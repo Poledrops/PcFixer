@@ -1,0 +1,327 @@
+﻿[CmdletBinding()]
+param(
+    [ValidateSet('Menu','Help','Profile','Hardware','Memory','Disk','Network','Startup','Performance',
+        'Targets','Frames','Compare','PowerTrial','CleanupPreview','Cleanup','DiskCheck','DiskOptimization',
+        'Integrity','ComponentStore','Status','Recover','Undo','Health','StorageHealth','FullAudit','ProcessTrace','Verify','AutoMaintenance')]
+    [string]$Action = 'Menu',
+    [string]$Path,
+    [string]$Manifest,
+    [string]$Application,
+    [ValidateRange(1, [int]::MaxValue)][int]$ProcessId,
+    [string]$SwapChain,
+    [ValidateSet('Auto','PresentMon','Neutral')][string]$Format = 'Auto',
+    [ValidateSet('Presented','Displayed','CpuFrame')][string]$Metric = 'Presented',
+    [ValidatePattern('\A[A-Za-z]\z')][string]$DriveLetter,
+    [ValidateRange(1,30)][int]$EventDays = 7,
+    [ValidateRange(5,300)][int]$DurationSeconds = 15,
+    [ValidateRange(500,5000)][int]$SampleMilliseconds = 1000,
+    [switch]$IncludeIo,
+    [switch]$IncludeGpu,
+    [string]$Id,
+    [switch]$ProbeGateway,
+    [switch]$Json
+)
+
+$ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion -lt [version]'5.1') {
+    throw 'PCFixer, Windows PowerShell 5.1 ile başlatılmalıdır. pcfixer.cmd dosyasını kullanın.'
+}
+
+# Elevated sessions must not autoload modules from users' PSModulePath entries.
+$windowsModules = Join-Path $PSHOME 'Modules'
+$machineModules = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'WindowsPowerShell\Modules'
+$env:PSModulePath = "$windowsModules;$machineModules"
+foreach ($module in @('Assessment','Health','StorageHealth','Performance','ProcessTrace','Transactions','Interface','Maintenance','AutomaticMaintenance','PowerTrial','Verification','Menu')) {
+    . (Join-Path $PSScriptRoot ("Modules\{0}.ps1" -f $module))
+}
+
+function Show-PCFixerHelp {
+    Write-Host @'
+PCFixer  |  Windows 10 / Windows 11
+
+pcfixer.cmd                                  Renkli etkileşimli menü
+pcfixer.cmd -Action AutoMaintenance           Güvenlik kontrollü otomatik bakım
+pcfixer.cmd -Action Profile -Json             Donanım, RAM, disk, ağ ve başlangıç profili
+pcfixer.cmd -Action Performance -Json         Gerçek Windows sayaçları
+pcfixer.cmd -Action ProcessTrace -ProcessId 1234 -DurationSeconds 30 -IncludeGpu -Json
+pcfixer.cmd -Action Verify -Json                 Standart CMD, testler ve canlı denetim
+pcfixer.cmd -Action Health -EventDays 14 -Json   Güvenlik ve olay eğilimleri
+pcfixer.cmd -Action StorageHealth -Json          Disk sağlığı, BitLocker, geri yükleme
+pcfixer.cmd -Action FullAudit -Json              Birleşik sistem ve güvenlik denetimi
+pcfixer.cmd -Action Targets -Path "oyun.csv"  CSV süreç ve swap chain listesi
+pcfixer.cmd -Action Frames -Path "oyun.csv"   Tek kayıttan kare istatistikleri
+pcfixer.cmd -Action Compare -Manifest "ab.json"
+pcfixer.cmd -Action CleanupPreview            Eski Windows CBS günlüklerini listele
+pcfixer.cmd -Action Cleanup                   Yönetici CMD, ölçülü ve geri alınabilir CBS sıkıştırması
+pcfixer.cmd -Action Network -ProbeGateway     Yalnız yerel ağ geçidi için ICMP kontrolü
+pcfixer.cmd -Action Integrity                Yönetici CMD, DISM ve SFC denetimleri
+pcfixer.cmd -Action DiskCheck -DriveLetter C  Yönetici CMD, salt okunur CHKDSK
+pcfixer.cmd -Action DiskOptimization -DriveLetter C
+pcfixer.cmd -Action ComponentStore
+pcfixer.cmd -Action PowerTrial -Manifest "ab.json"
+pcfixer.cmd -Action Status                    Yönetici CMD, işlem günlüğü
+pcfixer.cmd -Action Recover                   Yönetici CMD, yarım kalan işlemleri geri al
+pcfixer.cmd -Action Undo -Id "işlem-kimliği"   Yönetici CMD, kayıtlı işlemi geri al
+
+İşlem kapsamı, CSV biçimi ve örnek karşılaştırma bildirimi README.md içinde.
+'@
+}
+
+function Get-PCFixerRequiredPath {
+    param([string]$Value, [string]$Message)
+    if ([string]::IsNullOrWhiteSpace($Value)) { throw $Message }
+    $Value
+}
+
+function Invoke-PCFixerAction {
+    param([string]$Name, [switch]$FromMenu)
+    if ($Json -and $Name -notin @('Profile','Hardware','Memory','Disk','Network','Startup',
+        'Performance','Targets','Frames','Compare','CleanupPreview','Status','Health','StorageHealth','FullAudit','ProcessTrace','Verify')) {
+        throw 'Bu işlem için JSON çıktı desteklenmiyor.'
+    }
+    switch ($Name) {
+        'Help' { Show-PCFixerHelp }
+        'AutoMaintenance' {
+            $report = Invoke-PCFixerAutomaticMaintenance -EventDays $EventDays -ProbeGateway:$ProbeGateway
+            Write-PCFixerAutomaticReport $report
+            if ($report.Failed) { exit 1 }
+        }
+        'Profile' {
+            $stageProgress = $null
+            if (-not $Json) { $stageProgress = { param($Percent,$Stage) Write-PCFixerProgress $Percent $Stage } }
+            $profile = Get-PCFixerProfile -Progress $stageProgress -ProbeGateway:$ProbeGateway
+            if ($Json) { Write-PCFixerReport $profile -Json }
+            else {
+                foreach ($section in $profile.PSObject.Properties) {
+                    Write-Host ''
+                    Write-Host ("=== {0} ===" -f $section.Name) -ForegroundColor Cyan
+                    Write-PCFixerReport $section.Value
+                }
+            }
+        }
+        'Hardware' { Write-PCFixerReport (Get-PCFixerHardware) -Json:$Json }
+        'Memory' { Write-PCFixerReport (Get-PCFixerMemoryAssessment) -Json:$Json }
+        'Disk' { Write-PCFixerReport (Get-PCFixerDiskAssessment) -Json:$Json }
+        'Network' {
+            $probe = $ProbeGateway
+            if ($FromMenu -and (Read-Host 'Yerel ağ geçidine ICMP ölçümü gönderilsin mi? [E/h]') -ceq 'E') { $probe = $true }
+            Write-PCFixerReport (Get-PCFixerNetworkAssessment -ProbeGateway:$probe) -Json:$Json
+        }
+        'Startup' { Write-PCFixerReport (Get-PCFixerStartupAssessment) -Json:$Json }
+        'Health' {
+            if (-not $Json) { Write-PCFixerProgress 0 'Güvenlik sağlayıcıları ve sistem olayları sorgulanıyor.' }
+            $report = Get-PCFixerHealthAudit -Days $EventDays
+            if (-not $Json) { Write-PCFixerProgress 100 'Güvenlik denetimi tamamlandı.' }
+            Write-PCFixerHealthReport $report -Json:$Json
+        }
+        'StorageHealth' {
+            if (-not $Json) { Write-PCFixerProgress 0 'Disk güvenilirliği, BitLocker ve geri yükleme durumu sorgulanıyor.' }
+            $report = Get-PCFixerStorageHealth
+            if (-not $Json) { Write-PCFixerProgress 100 'Depolama sağlık denetimi tamamlandı.' }
+            Write-PCFixerReport $report -Json:$Json
+        }
+        'FullAudit' {
+            $stageProgress = $null
+            if (-not $Json) { $stageProgress = { param($Percent,$Stage) Write-PCFixerProgress ([int]($Percent * 0.45)) $Stage } }
+            $profile = Get-PCFixerProfile -Progress $stageProgress -ProbeGateway:$ProbeGateway
+            if (-not $Json) { Write-PCFixerProgress 50 'Güvenlik ve sistem olayları.' }
+            $health = Get-PCFixerHealthAudit -Days $EventDays
+            if (-not $Json) { Write-PCFixerProgress 80 'Disk güvenilirliği, BitLocker ve geri yükleme.' }
+            $storage = Get-PCFixerStorageHealth
+            $audit = [pscustomobject]@{ Profile = $profile; Health = $health; StorageHealth = $storage }
+            if ($Json) { Write-PCFixerReport $audit -Json }
+            else {
+                Write-PCFixerProgress 100 'Birleşik denetim tamamlandı.'
+                Write-PCFixerReport $profile
+                Write-PCFixerHealthReport $health
+                Write-PCFixerReport $storage
+            }
+        }
+        'Performance' {
+            if (-not $Json) { Write-PCFixerProgress 0 'Windows performans sayaçları örnekleniyor.' }
+            $result = Get-PCFixerSystemPerformance -Samples 5 -IntervalSeconds 1
+            if (-not $Json) { Write-PCFixerProgress 100 'Sayaç örnekleri alındı.' }
+            Write-PCFixerReport $result -Json:$Json
+        }
+        'Verify' {
+            $stageProgress = $null
+            if (-not $Json) { $stageProgress = { param($Percent,$Stage) Write-PCFixerProgress $Percent $Stage } }
+            $verification = Invoke-PCFixerVerification -Progress $stageProgress
+            Write-PCFixerReport $verification -Json:$Json
+            if (-not $FromMenu -and $verification.Status -eq 'Failed') { exit 1 }
+        }
+        'ProcessTrace' {
+            $targetProcessId = $ProcessId
+            $traceIo = $IncludeIo
+            $traceGpu = $IncludeGpu
+            if ($FromMenu) {
+                $targetProcessId = 0
+                if (-not [int]::TryParse((Read-Host 'Görev Yöneticisinden alınan işlem kimliği (PID)'), [ref]$targetProcessId)) {
+                    throw 'Sayısal bir PID girin.'
+                }
+                if ((Read-Host 'G/Ç ve GPU sayaçları da izlensin mi? [E/h]') -ieq 'E') {
+                    $traceIo = $true
+                    $traceGpu = $true
+                }
+            }
+            if ($targetProcessId -lt 1) { throw 'İşlem kimliği için -ProcessId kullanın.' }
+            $stageProgress = $null
+            if (-not $Json) { $stageProgress = { param($Percent,$Stage) Write-PCFixerProgress $Percent $Stage } }
+            $trace = Get-PCFixerProcessTrace -ProcessId $targetProcessId -DurationSeconds $DurationSeconds -SampleMilliseconds $SampleMilliseconds -IncludeIo:$traceIo -IncludeGpu:$traceGpu -Progress $stageProgress
+            if ($Json) { Write-PCFixerReport $trace -Json }
+            else {
+                Write-PCFixerReport ($trace | Select-Object -Property * -ExcludeProperty Samples,Intervals)
+                Write-Host 'Tüm zaman serisi için -Json kullanın.'
+            }
+        }
+        { $_ -in @('Frames','Targets') } {
+            $source = $Path
+            if ($FromMenu) { $source = Read-Host 'Yerel kare ölçümü CSV yolu' }
+            $source = Get-PCFixerRequiredPath $source 'CSV yolu için -Path kullanın.'
+            if ($Name -eq 'Frames') {
+                $selector = @{ Format = $Format; Metric = $Metric }
+                if ($Application) { $selector.Application = $Application }
+                if ($ProcessId) { $selector.ProcessId = $ProcessId }
+                if ($SwapChain) { $selector.SwapChain = $SwapChain }
+                Write-PCFixerReport (Measure-PCFixerFrameCsv -Path $source @selector) -Json:$Json
+            }
+            else { Write-PCFixerReport @(Get-PCFixerFrameCsvTargets -Path $source -Format $Format) -Json:$Json }
+        }
+        { $_ -in @('Compare','PowerTrial') } {
+            $source = $Manifest
+            if ($FromMenu) { $source = Read-Host 'A/B karşılaştırma JSON bildirimi yolu' }
+            $source = Get-PCFixerRequiredPath $source 'JSON yolu için -Manifest kullanın.'
+            if ($Name -eq 'Compare') {
+                if (-not $Json) { Write-PCFixerProgress 0 'Kare kayıtları ve ölçüm koşulları doğrulanıyor.' }
+                $options = Get-PCFixerComparisonOptions -Manifest $source
+                $comparison = Compare-PCFixerFrameCsv @options
+                if ($Json) { Write-PCFixerReport $comparison -Json }
+                else {
+                    Write-PCFixerProgress 100 'Önce ve sonra ölçümleri hesaplandı.'
+                    Show-PCFixerComparison $comparison
+                }
+            }
+            else { Write-PCFixerReport (Invoke-PCFixerPowerTrial -Manifest $source) }
+        }
+        'CleanupPreview' { Write-PCFixerReport (Get-PCFixerCleanupPreview) -Json:$Json }
+        { $_ -in @('Status','Recover','Undo','Cleanup') } {
+            Write-PCFixerReport @(Invoke-PCFixerJournalMenu -Operation $Name -Id $Id) -Json:$Json
+        }
+        { $_ -in @('DiskCheck','DiskOptimization','Integrity','ComponentStore') } {
+            $check = if ($Name -eq 'DiskCheck') { 'Disk' } else { $Name }
+            $argsForCheck = @{ Check = $check }
+            if ($DriveLetter) { $argsForCheck.DriveLetter = $DriveLetter }
+            $scans = @(Invoke-PCFixerSystemCheck @argsForCheck)
+            $scans | Format-Table -AutoSize | Out-Host
+            if (@($scans | Where-Object { $_.ExitCode -ne 0 }).Count -gt 0) {
+                throw 'En az bir Windows aracı sıfır dışı çıkış kodu döndürdü. Sonuçları yukarıdan inceleyin.'
+            }
+        }
+    }
+}
+
+function Show-PCFixerDetailMenu {
+    param($Compatibility)
+
+    $groups = @(Get-PCFixerMenuGroups)
+    $menuActions = @{}
+    foreach ($group in $groups) {
+        foreach ($item in $group.Items.GetEnumerator()) { $menuActions[$item.Key] = $item.Value }
+    }
+    while ($true) {
+        Write-PCFixerDashboard -Compatibility $Compatibility -Groups $groups
+        $choice = Read-Host 'Seçim'
+        if ($null -eq $choice -or $choice.Trim() -eq '0') { return 'Exit' }
+        $choice = $choice.Trim().ToUpperInvariant() -replace '\A0(?=[1-9]\z)', ''
+        if ($choice -eq 'M') { return 'Home' }
+        if ($choice -notin @('W','H') -and -not $menuActions.ContainsKey($choice)) { return 'Invalid' }
+
+        Write-Host ''
+        try {
+            if ($choice -eq 'W') {
+                $view = Read-Host 'Gaming / Graphics / Startup / Storage / Network / Recovery / Drives'
+                if ($view -notin @('Gaming','Graphics','Startup','Storage','Network','Recovery','Drives')) { return 'Invalid' }
+                Open-PCFixerWindowsView -View $view
+            }
+            elseif ($choice -eq 'H') { Invoke-PCFixerAction -Name 'Help' -FromMenu }
+            else {
+                $selected = $menuActions[$choice]
+                Write-Host $selected[0] -ForegroundColor Cyan
+                Invoke-PCFixerAction -Name $selected[1] -FromMenu
+            }
+        }
+        catch { Write-Host $_.Exception.Message -ForegroundColor Red }
+        Write-Host ''
+        $next = Read-Host 'Enter ayrıntılı menü | M ana menü | 0 çıkış'
+        if ($null -eq $next -or $next.Trim() -eq '0') { return 'Exit' }
+        if ($next.Trim() -ieq 'M') { return 'Home' }
+        if ($next.Trim()) { return 'Invalid' }
+        Write-Host ''
+    }
+}
+
+function Test-PCFixerMaintenanceStopKey {
+    while ([Console]::KeyAvailable) {
+        if ([Console]::ReadKey($true).KeyChar -eq '0') { return $true }
+    }
+    return $false
+}
+
+function Show-PCFixerMenu {
+    param($Compatibility)
+
+    $invalid = $false
+    :mainMenuLoop while ($true) {
+        Write-PCFixerDashboard -Compatibility $Compatibility -MainMenu
+        if ($invalid) { Write-Host 'Geçersiz giriş. 1, 0, M veya H tuşunu kullanın.' -ForegroundColor Yellow }
+        $invalid = $false
+        Write-Host 'Seçim: ' -NoNewline
+        $choice = [Console]::ReadKey($true).KeyChar.ToString().ToUpperInvariant()
+        Write-Host ''
+        switch ($choice) {
+            '0' { return }
+            'M' {
+                $detailResult = Show-PCFixerDetailMenu -Compatibility $Compatibility
+                if ($detailResult -eq 'Exit') { return }
+                $invalid = $detailResult -eq 'Invalid'
+                continue mainMenuLoop
+            }
+            '1' {
+                Write-Host 'Otomatik bakım başladı. Güvenli durdurma için 0 tuşuna basabilirsiniz.' -ForegroundColor Cyan
+                try {
+                    $report = Invoke-PCFixerAutomaticMaintenance -EventDays $EventDays -ProbeGateway:$ProbeGateway -StopRequested ${function:Test-PCFixerMaintenanceStopKey}
+                    Write-PCFixerAutomaticReport $report
+                    if ($report.Cancelled) { return }
+                }
+                catch { Write-Host $_.Exception.Message -ForegroundColor Red }
+            }
+            'H' { Show-PCFixerHelp }
+            default { $invalid = $true; continue mainMenuLoop }
+        }
+        Write-Host 'M ana menü | 0 güvenli çıkış: ' -NoNewline
+        $next = [Console]::ReadKey($true)
+        $nextChoice = $next.KeyChar.ToString().ToUpperInvariant()
+        Write-Host ''
+        if ($nextChoice -eq '0') { return }
+        $invalid = $nextChoice -ne 'M' -and $next.Key -ne 'Enter'
+    }
+}
+
+try {
+    if ($Action -ne 'Help') {
+        $compatibility = Get-PCFixerCompatibility
+        if (-not $compatibility.IsSupported -or -not $compatibility.IsNativeProcess) {
+            throw 'Windows 10 veya Windows 11 istemcisi ve yerel Windows PowerShell 5.1 gerekir.'
+        }
+    }
+    if ($Action -eq 'Menu') {
+        if ([Console]::IsInputRedirected) { throw 'Etkileşimsiz kullanımda bir -Action seçin. Örnek: -Action Help' }
+        Show-PCFixerMenu -Compatibility $compatibility
+        Write-Host 'PCFixer güvenli şekilde kapatıldı.' -ForegroundColor Gray
+    }
+    else { Invoke-PCFixerAction -Name $Action }
+}
+catch {
+    [Console]::Error.WriteLine($_.Exception.Message)
+    exit 1
+}

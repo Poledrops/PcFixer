@@ -1,0 +1,212 @@
+# PCFixer
+
+Windows 10 ve Windows 11 için Türkçe, güvenlik odaklı bakım ve tanı aracı. Sistem sağlığını ölçer, raporlar ve yalnızca tam geri alınabilen iki değişiklik yapar. Oyun performansını kare süreleri üzerinden karşılaştırır.
+
+- **Bağımlılık yok.** Windows PowerShell 5.1 ve `pcfixer.cmd` yeterlidir. Kurulum, paket yöneticisi ve arka plan hizmeti gerekmez.
+- **Önce ölç, sonra değiştir.** Varsayılan davranış salt okunurdur. Yazma işlemleri yönetici yetkisi, doğrulanmış geri yükleme noktası ve işlem günlüğü ister.
+- **Her adım raporlanır.** Atlanan adımların nedeni rapora yazılır.
+
+## İçindekiler
+
+1. [Hızlı başlangıç](#hızlı-başlangıç)
+2. [Otomatik bakım](#otomatik-bakım)
+3. [Komut başvurusu](#komut-başvurusu)
+4. [Derin tanı](#derin-tanı)
+5. [Oyun performansı](#oyun-performansı)
+6. [Güvenlik modeli ve kurtarma](#güvenlik-modeli-ve-kurtarma)
+7. [Doğrulama ve testler](#doğrulama-ve-testler)
+8. [Bilinen sınırlar](#bilinen-sınırlar)
+
+## Hızlı başlangıç
+
+**Gereksinimler:** Windows 10 veya 11, Windows PowerShell 5.1 (Windows ile birlikte gelir). Yönetici gerektiren işlemler için yönetici olarak açılmış CMD.
+
+```cmd
+git clone https://github.com/Poledrops/PcFixer.git
+cd PcFixer
+pcfixer.cmd
+```
+
+Açılış ekranında:
+
+| Tuş | İşlev |
+| --- | --- |
+| **1** | Otomatik bakımı başlatır |
+| **0** | Güvenli çıkış |
+| **M** | Ayrıntılı menü (seçenek numarası + Enter). `*` yönetici gerektiren işlemleri işaretler. |
+
+Başlatıcı `RemoteSigned` politikasını yalnızca kendi PowerShell işleminde kullanır. Kurumsal yürütme politikaları önceliğini korur. Kuruluşunuz kod imzası gerektiriyorsa betikleri dağıtmadan önce imzalayın. [Windows PowerShell yürütme ilkeleri](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1)
+
+## Otomatik bakım
+
+```cmd
+pcfixer.cmd -Action AutoMaintenance
+```
+
+Standart CMD'de donanım, güvenlik, depolama ve performans ölçümleri ile temizlik önizlemesi çalışır. Yönetici CMD'de ek olarak yarım kalan işlemlerin kurtarılması, Windows bütünlük ve disk taramaları yapılır. Adımlar şu sırayla çalışır:
+
+| # | Adım | Yönetici | Not |
+| --- | --- | --- | --- |
+| 1 | Sistem ve donanım | Hayır | Donanım, bellek, disk, ağ ve başlangıç profili. Denetime uygun yerel birimler burada belirlenir. |
+| 2 | Güvenlik ve güncelleme | Hayır | Güvenlik bulguları ve Windows Update yeniden başlatma durumu. |
+| 3 | Disk ve kurtarma sağlığı | Hayır | Fiziksel disk envanteri, BitLocker, Sistem Geri Yükleme. |
+| 4 | İşlem kurtarma | Evet | Yarım kalan PCFixer işlemlerini geri alır. |
+| 5 | Performans sayaçları | Hayır | 5 örnek, 1 saniye aralıkla. |
+| 6 | Windows bütünlüğü | Evet | DISM ve SFC taraması. |
+| 7 | Bileşen deposu | Evet | DISM bileşen deposu analizi. |
+| 8 | Disk denetimi | Evet | Uygun yerel birimlerde salt okunur CHKDSK. |
+| 9 | Disk optimizasyon analizi | Evet | Yalnızca 8. adımı geçen birimlerde analiz. Değişiklik yapmaz. |
+| 10 | Geri alınabilir CBS temizliği | Kısmen | Standart CMD'de yalnızca önizleme. Yönetici CMD'de 4, 6, 7 ve sistem diski denetimi tamamlanmışsa ve yeniden başlatma beklenmiyorsa uygulanır. Güncelleme durumu yazma anında bir kez daha denetlenir. |
+| 11 | Onarım ve FPS ayarı | - | Her zaman atlanır. Genel onarım tam geri alma, kalıcı FPS ayarı oyun A/B ölçümü gerektirir. |
+
+Yönetici gerektiren adımlar standart CMD'de `Atlandı` olarak raporlanır. Bir adım hata verirse sonraki adımlar sürer, ancak ona bağlı yazma işlemleri çalışmaz. Örneğin CHKDSK başarısız olan birimde optimizasyon analizi ve CBS temizliği yapılmaz. Hata durumunda rapor `Failed` olarak işaretlenir.
+
+Çalışırken **0** güvenli durdurmayı ister. Etkin Windows komutu veya geri alınabilir işlem tamamlanınca sonraki adımlara geçilmeden çıkılır.
+
+[CHKDSK](https://learn.microsoft.com/windows-server/administration/windows-commands/chkdsk) · [SFC](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/sfc) · [Checkpoint-Computer](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/checkpoint-computer?view=powershell-5.1)
+
+## Komut başvurusu
+
+Tüm komutlar `pcfixer.cmd -Action <Ad>` biçimindedir. Raporlayan komutlar `-Json` kabul eder.
+
+| İşlem | Örnek | Kapsam |
+| --- | --- | --- |
+| Sistem profili | `-Action Profile -Json` | Windows sürümü, CPU, GPU, sürücü, anakart, bellek, disk, ağ, başlangıç girdileri ve öneriler |
+| Birleşik sağlık denetimi | `-Action FullAudit -EventDays 14 -Json` | Profil, güvenlik, olay eğilimleri, disk güvenilirliği ve kurtarma durumu |
+| Uygulama doğrulaması | `-Action Verify -Json` | Test paketleri, canlı raporlar, sağlayıcı erişimi ve doğrulama sınırları |
+| Güvenlik ve olaylar | `-Action Health -EventDays 7` | Defender, güvenlik duvarı ilkesi, Windows Update yeniden başlatma durumu, sistem olayları |
+| Depolama sağlığı | `-Action StorageHealth -Json` | Disk güvenilirlik sayaçları, BitLocker durumu, geri yükleme noktası özeti |
+| Süreç zaman serisi | `-Action ProcessTrace -ProcessId 1234 -DurationSeconds 30 -IncludeGpu -Json` | Süreç CPU zamanı, çekirdek eşdeğeri, özel bellek, çalışma kümesi, isteğe bağlı GPU ve G/Ç |
+| Canlı sayaçlar | `-Action Performance -Json` | CPU, GPU motoru, bellek, disk G/Ç ve sayaç erişilebilirliği |
+| Bellek tanısı | `-Action Memory` | Fiziksel bellek, commit baskısı, sayfalama, özel çalışma kümeleri |
+| Ağ tanısı | `-Action Network -ProbeGateway` | Bağlantı yapılandırması ve isteğe bağlı yerel ağ geçidi gecikmesi |
+| Başlangıç tanısı | `-Action Startup` | Başlangıç girdileri ve seçili hizmetlerin durumu |
+| Disk türü ve sağlık | `-Action Disk` | SSD, NVMe, HDD ayrımı, eşleme güveni, birim uygunluğu |
+| Disk denetimi | `-Action DiskCheck -DriveLetter C` | **Yönetici.** CHKDSK durum taraması |
+| Optimizasyon analizi | `-Action DiskOptimization -DriveLetter C` | **Yönetici.** Uygun yerel NTFS birimlerinde `defrag /A` analizi |
+| Bütünlük denetimi | `-Action Integrity` | **Yönetici.** DISM `/ScanHealth`, `/CheckHealth` ve SFC `/verifyonly` |
+| Bileşen deposu | `-Action ComponentStore` | **Yönetici.** DISM bileşen deposu boyutu ve bakım önerisi |
+| Temizlik önizleme | `-Action CleanupPreview` | Sıkıştırmaya aday eski CBS günlükleri |
+| Alan kazanımı | `-Action Cleanup` | **Yönetici.** Uygun CBS günlüklerinde yerinde NTFS sıkıştırma |
+| İşlem geçmişi | `-Action Status -Json` | **Yönetici.** İşlem kimlikleri, durumlar, doğrulanan geri yükleme noktaları |
+| Geri alma | `-Action Undo -Id "işlem-kimliği"` | **Yönetici.** Onayla önceki duruma dönüş |
+| Kurtarma | `-Action Recover` | **Yönetici.** Yarım kalan işlemleri geri alır |
+
+Ağ denetimi varsayılan olarak yereldir. `-ProbeGateway` yalnızca uygun yerel ağ geçitlerine ölçüm gönderir. Ağ ayarları, başlangıç durumu ve hizmetler operatör kontrolünde kalır. Program RAM önbelleğini boşaltmak yerine bellek baskısını ve gerçek kullanımı ölçer.
+
+Disk değerlendirmesi, fiziksel ortamı birimle güvenle eşleyebildiğinde SSD/NVMe için ReTrim uygunluğunu, HDD için analiz uygunluğunu raporlar. Menüdeki **Windows ayarları** seçeneği Sürücüleri İyileştir, Depolama, Ağ, Başlangıç, Grafik ve Kurtarma ekranlarını açar.
+
+[Başlangıç uygulamaları](https://learn.microsoft.com/en-us/windows/win32/w8cookbook/startup-apps) · [Bellek sayaçları](https://learn.microsoft.com/en-us/windows/win32/api/psapi/nf-psapi-getperformanceinfo) · [GPU sayaçları](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/) · [Optimize-Volume](https://learn.microsoft.com/en-us/powershell/module/storage/optimize-volume) · [Defrag](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/defrag) · [Windows Ayarları bağlantıları](https://learn.microsoft.com/en-us/windows/apps/develop/launch/launch-settings-app)
+
+## Derin tanı
+
+- **Güvenlik.** Defender'ın çalışma modu, gerçek zamanlı koruma ve imza durumu raporlanır. Güvenlik duvarı için etkin ilke deposu sorgulanır. Windows Update kaynağı yalnızca güncelleme yükleme veya kaldırmadan kaynaklanan yeniden başlatma gereğini bildirir. Erişilemeyen sinyaller açıkça işaretlenir. [Defender durumu](https://learn.microsoft.com/en-us/powershell/module/defender/get-mpcomputerstatus) · [Güvenlik duvarı profilleri](https://learn.microsoft.com/en-us/powershell/module/netsecurity/get-netfirewallprofile) · [Windows Update Agent](https://learn.microsoft.com/en-us/windows/win32/api/wuapi/nn-wuapi-isysteminformation)
+- **Kararlılık.** Son 1–30 gün için WHEA, disk G/Ç, depolama zaman aşımı, NTFS, kesintili kapanma ve mavi ekran sinyalleri aranır. Her sinyal en fazla 400 olayla sınırlıdır. Rapor sayımı, son olay zamanını ve günlüğün saklama kapsamını gösterir. Olay iletileri ve ham veriler toplanmaz. [WHEA olay sorguları](https://learn.microsoft.com/en-us/windows-hardware/drivers/whea/querying-the-system-event-log-for-hardware-error-events) · [Kernel-Power 41](https://learn.microsoft.com/en-us/troubleshoot/windows-client/performance/event-id-41-restart) · [Depolama hata olayları](https://learn.microsoft.com/en-us/troubleshoot/windows-server/backup-and-storage/troubleshoot-data-corruption-and-disk-errors)
+- **Depolama.** Aygıt sunuyorsa sıcaklık, çalışma süresi, bildirilen aşınma ve hata sayaçları gösterilir. BitLocker koruma ve dönüşüm durumları ile geri yükleme noktalarının sayısı ve son zamanı raporlanır. Seri numaraları, kurtarma anahtarları ve geri yükleme açıklamaları rapora alınmaz. [Güvenilirlik sayaçları](https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/msft-storagereliabilitycounter) · [BitLocker](https://learn.microsoft.com/en-us/windows/win32/secprov/getprotectionstatus-win32-encryptablevolume) · [Sistem Geri Yükleme](https://learn.microsoft.com/en-us/windows/win32/sr/systemrestore)
+- **Süreç ölçümü.** `-ProcessId` için Görev Yöneticisi'ndeki PID'yi kullanın. Örnekleme 5–300 saniye, `-SampleMilliseconds` aralığı 500–5000 ms'dir. `-IncludeIo` ve `-IncludeGpu` en az 1000 ms örnek aralığı ister. Windows süreç G/Ç sayaçları dosya dışı G/Ç'yi de içerebilir. İlgili GPU örneğinin bulunmaması, ölçülmüş sıfırdan ayrılır. Süreç kimliği değişirse ölçüm kesilir. Komut satırı, hesap adı ve çalıştırılabilir dosya yolu toplanmaz. [Süreç sayaçları](https://learn.microsoft.com/en-us/dotnet/api/system.diagnostics.process?view=netframework-4.8.1) · [Win32_Process](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/win32-process)
+
+## Oyun performansı
+
+PCFixer bir kayıt aracı kurmaz. Mevcut bir PresentMon CSV'sini veya aşağıdaki şemaya uyan gerçek ölçümü okur. Oyun FPS'si kare aralıklarından hesaplanır.
+
+```cmd
+pcfixer.cmd -Action Targets -Path "oyun.csv"
+pcfixer.cmd -Action Frames -Path "oyun.csv" -Application "oyun.exe"
+pcfixer.cmd -Action Compare -Manifest "ab.json" -Json
+```
+
+[DirectX profilleme rehberi](https://learn.microsoft.com/en-us/windows/win32/direct2d/profiling-directx-applications) · [PresentMon CSV sütunları](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md)
+
+### Ölçüm kuralları
+
+- `Presented` sunum aralıklarını, `Displayed` ekrandaki kare aralıklarını, `CpuFrame` CPU kare aralıklarını ölçer. Varsayılan `Presented`'dir. Birden fazla uygulama, süreç veya swap chain varsa önce `Targets` ile hedefi bulun, sonra `Frames` için `-Application`, `-ProcessId` veya `-SwapChain` verin.
+- Nötr CSV başlıkları: `Application,ProcessID,SwapChainAddress,PresentedFrameTimeMs`. Diğer ölçütler `DisplayedFrameTimeMs` ve `CpuFrameTimeMs` sütunlarını kullanır. Ondalık ayırıcı nokta, birim milisaniyedir. PresentMon sunum aralıklarına dayanan iyileşme kararı için `TimeInSeconds` veya `TimeInMs` gerekir.
+- Ortalama FPS, geçerli aralık sayısının toplam saniyeye bölümüdür. %1 düşük FPS, en yavaş yüzde birlik bölümün ortalama kare süresinin FPS karşılığıdır. p95, p99 ve en uzun kare süresi mikro takılmaları gösterir.
+- Click-to-photon ve all-input-to-photon gecikmesi yalnızca kayıtta bu ölçümler varsa gösterilir. Grup karşılaştırmasında her kayıtta eşleşen sütun ve en az 20 geçerli giriş örneği gerekir. Medyan veya p95 giriş gecikmesi 1 ms ile yüzde 5 eşiğinin büyüğünü aşarsa FPS iyileşmesi kalıcı plan için yeterli sayılmaz.
+- Aynı oyun sürümü, rota, grafik ayarları, çözünürlük, donanım, sürücü, sıcaklık koşulları ve kayıt aracı kullanın. Önce ve sonra için en az üç bağımsız tekrar alın. Her kayıt en az 1000 kare aralığı içermeli ve 30 saniye veya daha uzun planlanan süreye yüzde 5 içinde uymalıdır.
+- **Karar ölçütü:** En zayıf yeni sonuç, en iyi eski sonuca göre en az bir FPS ölçütünde yüzde 3 iyileşmeli ve hiçbir ölçüt yüzde 0,5 gerileme toleransını aşmamalıdır.
+
+### Örnek `ab.json`
+
+Değerleri kendi ölçümlerinize göre doldurun. `Compare` yolları çalışma klasörüne göre çözer. Canlı güç denemesinde tüm yollar tam yol olmalıdır.
+
+```json
+{
+  "Application": "oyun.exe",
+  "Format": "PresentMon",
+  "Metric": "Presented",
+  "BeforePath": ["C:\\FPS\\before-1.csv", "C:\\FPS\\before-2.csv", "C:\\FPS\\before-3.csv"],
+  "AfterPath": ["C:\\FPS\\after-1.csv", "C:\\FPS\\after-2.csv", "C:\\FPS\\after-3.csv"],
+  "BeforeContext": {
+    "Scenario": "Dahili benchmark, aynı rota",
+    "GraphicsSettings": "1920x1080, High, VSync kapalı",
+    "Hardware": "Bu bilgisayarın CPU ve GPU modeli",
+    "Driver": "Gerçek GPU sürüm numarası",
+    "WindowsBuild": "26300",
+    "GameVersion": "Kurulu oyun sürümü",
+    "CaptureTool": "Kullanılan kayıt aracı ve sürümü",
+    "BenchmarkDurationSeconds": 45
+  },
+  "AfterContext": {
+    "Scenario": "Dahili benchmark, aynı rota",
+    "GraphicsSettings": "1920x1080, High, VSync kapalı",
+    "Hardware": "Bu bilgisayarın CPU ve GPU modeli",
+    "Driver": "Gerçek GPU sürüm numarası",
+    "WindowsBuild": "26300",
+    "GameVersion": "Kurulu oyun sürümü",
+    "CaptureTool": "Kullanılan kayıt aracı ve sürümü",
+    "BenchmarkDurationSeconds": 45
+  }
+}
+```
+
+### Güç planı denemesi
+
+```cmd
+pcfixer.cmd -Action PowerTrial -Manifest "ab.json"
+```
+
+Desteklenen priz gücündeki masaüstü veya iş istasyonunda **Güç Tasarrufu → Dengeli** geçişini sınar.
+
+1. Üç başlangıç kaydını Güç Tasarrufu açıkken hazırlayın.
+2. Yeni kayıtların klasörleri hazır, dosyaları henüz oluşturulmamış olmalıdır.
+3. Üç yeni kaydı süreli pencerede sırayla alın, CSV oluşturucunun yazmayı bitirmesini bekleyin ve Enter'a basın.
+
+CSV başına sınır 32 MiB'dir. PCFixer tamamlanma zamanlarını, kabul anına kadar geçen süreyi ve dosya içeriğini doğrular. Oyun, rota, sıcaklık ve grafik ayarlarının eşleşmesi operatör beyanına dayanır. `Presented` denemesi için `MsBetweenPresents` ve uyumlu zaman damgası sütunları gerekir. PresentMon sürümünüz `--v1_metrics` destekliyorsa bu sütunları eski şemada üretir.
+
+Ölçüm eşiği geçilirse **K** tuşu geçişi korur. İptal, zaman aşımı, priz gücü kaybı veya doğrulama hatası geri almayı tetikler. Deneme sırasında aynı ayara başka yerden müdahale etmeyin.
+
+[Powercfg komutları](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options) · [PresentMon kayıt seçenekleri](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md#command-line-options)
+
+## Güvenlik modeli ve kurtarma
+
+PCFixer'ın sistem ayarlarına erişen yalnızca **iki yazma yolu** vardır: güç planı seçimi ve onaylanmış CBS günlüğü sıkıştırması. Defender, Güvenlik Duvarı, Windows Update ve kritik hizmetlere yazılmaz. DISM/SFC onarımı, fiziksel disk optimizasyonu ve genel önbellek silme işlem düzeyinde geri alma sağlanamadığı için otomasyonda yoktur. Bütünlük hatası bulunursa [Windows'un resmî onarım akışını](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/repair-a-windows-image?view=windows-11) izleyin.
+
+- **Geri yükleme noktası.** Değişiklikten önce yeni bir nokta oluşturulur ve kimliği doğrulanır. Windows PowerShell 5.1 istemcide günde bir nokta oluşturulabilir. Sistem Koruması kapalıysa ya da nokta doğrulanamıyorsa değişiklik başlamaz.
+- **Güncelleme bekleyen sistem.** Windows Update yeniden başlatma gerektiriyorsa yeni değişiklik ertelenir. Yarım kalan PCFixer işleminin geri alınması bu koşuldan bağımsızdır.
+- **İşlem günlüğü.** Şemaya göre doğrulanan kayıt, `%ProgramData%\PCFixer` altında yalnızca yönetici ve SYSTEM erişimli NTFS depoda tutulur. Değişiklikten önce özgün durum (güç planı kimliği veya sıkıştırma durumu ve dosya kimliği) diske yazılır. Hatalar geri almayı tetikler. Program sonlandırılırsa sonraki yönetici bakımı yarım işlemi kurtarmayı dener. Dışarıdan değiştirilen durumun üstüne yazılması engellenir. [Yeniden ayrıştırma noktaları](https://learn.microsoft.com/en-us/windows/win32/fileio/reparse-points)
+- **Kaldırılan günlükler.** Windows sıkıştırılmış eski bir günlüğü sonradan kaldırırsa geri alma kaydı dosyayı `RetiredStepIndices` alanında işaretler. Dosya yeniden oluşturulmaz, sonraki işlemler engellenmez. Aynı adla duran ama kimliği değişen dosya çakışma sayılır.
+- **Temizlik kapsamı.** 30 günden eski, 1–256 MiB aralığında, sabit NTFS diskteki döndürülmüş `CbsPersist_*.log` dosyalarıyla sınırlıdır. Erişim izinleri ve dosya kimliği açık dosya üzerinden doğrulanır. Aktif günlük, arşiv CAB dosyaları, kişisel veriler, kullanıcı önbellekleri ve uygulama verileri kapsam dışıdır. Dosya silinmez. Yeterli alan kazanılmazsa özgün sıkıştırma durumu geri gelir. Geri almada dosyanın genişlemesi için boş alan gerekir. [CBS günlükleri](https://learn.microsoft.com/en-us/windows/deployment/update/windows-update-logs) · [NTFS sıkıştırma](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ni-winioctl-fsctl_set_compression)
+
+## Doğrulama ve testler
+
+```cmd
+pcfixer.cmd -Action Verify -Json
+```
+
+`Passed`: tüm test ve canlı denetimler geçti. `Partial`: testler geçti, bazı canlı sağlayıcılar eksik veri verdi. `Failed`: test veya rapor hatası, çıkış kodu 1. Alt işlemler zaman sınırıyla çalışır, testler geçici çalışma alanı kullanır. Rapor yalnızca komutun çalıştığı Windows sürümünü doğrular.
+
+Test dosyalarını tek tek çalıştırmak için (Windows PowerShell 5.1):
+
+```cmd
+for %f in (Tests\*.Tests.ps1) do powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "%f"
+```
+
+Her test dosyası geçince bir "passed" satırı yazar ve 0 ile çıkar. Kapsam: değerlendirme, sağlık, depolama, performans, süreç izleme, işlem günlüğü, otomatik bakım, bütünleşme (CMD, JSON, CSV, NTFS) ve doğrulama.
+
+## Bilinen sınırlar
+
+- Windows 11 Pro derleme 26300'de gerçek CMD başlatıcısı, donanım ve depolama tanısı, CPU/bellek/disk/GPU sayaçları ve süreç zaman serisi doğrulandı.
+- Standart kullanıcıyla birleşik denetim Defender, güvenlik duvarı, Windows Update, olay günlüğü ve iki fiziksel disk verisi aldı. BitLocker ve Sistem Geri Yükleme sağlayıcıları o oturumda erişilemedi.
+- Hata ve kurtarma testleri sentetik değişiklikler kullanır. NTFS testi geçici dosyada gerçek sıkıştırma ve geri açmayı sınar.
+- **Doğrulanmadı:** canlı yönetici işlemi, Windows 10 ve gerçek bir A/B oyun kazanımı.

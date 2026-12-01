@@ -1,0 +1,143 @@
+﻿#requires -Version 5.1
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2.0
+
+$project = Split-Path -Parent $PSScriptRoot
+$launcher = Join-Path $project 'pcfixer.cmd'
+. (Join-Path $project 'Modules\Maintenance.ps1')
+. (Join-Path $project 'Modules\Performance.ps1')
+. (Join-Path $project 'Modules\Menu.ps1')
+
+function Assert-PCFixerIntegration {
+    param([bool]$Condition, [string]$Message)
+    if (-not $Condition) { throw $Message }
+}
+
+function Invoke-PCFixerTestJson {
+    param([string[]]$Arguments)
+    $output = @(& $launcher @Arguments -Json)
+    if ($LASTEXITCODE -ne 0) { throw ('Launcher failed with exit code {0}.' -f $LASTEXITCODE) }
+    ($output -join [Environment]::NewLine) | ConvertFrom-Json -ErrorAction Stop
+}
+
+$directory = Join-Path $PSScriptRoot ('integration-fixture-' + [guid]::NewGuid().ToString('N'))
+$null = [IO.Directory]::CreateDirectory($directory)
+$beforePath = Join-Path $directory 'before.csv'
+$afterPath = Join-Path $directory 'after.csv'
+$manifestPath = Join-Path $directory 'comparison.json'
+$binaryPath = Join-Path $directory 'compression.log'
+$ledgerPrefix = Join-Path $directory ('txn-' + [guid]::NewGuid().ToString('D'))
+$artifacts = @($beforePath, $afterPath, $manifestPath, $binaryPath, "$ledgerPrefix.staging", "$ledgerPrefix.intent.json")
+
+try {
+    $missing = Resolve-PCFixerLocalDataFile -Path $beforePath -Extension '.csv' -AllowMissingLeaf
+    Assert-PCFixerIntegration ($missing -eq $beforePath) 'A validated future capture path should be permitted before creation.'
+    $help = & $launcher -Action Help
+    Assert-PCFixerIntegration ($LASTEXITCODE -eq 0 -and ($help -join ' ') -match 'PCFixer') 'CMD launcher Help failed.'
+    $groups = @(Get-PCFixerMenuGroups)
+    $keys = @(foreach ($group in $groups) { $group.Items.Keys })
+    $expectedKeys = @(1..24 | ForEach-Object { [string]$_ })
+    Assert-PCFixerIntegration (@($keys | Sort-Object -Unique).Count -eq 24 -and @(Compare-Object $expectedKeys $keys).Count -eq 0) 'The dashboard must offer every original numeric action exactly once.'
+    $fixtureWindows = [pscustomobject]@{ WindowsFamily = 'Windows 11'; BuildNumber = 26300; IsAdministrator = $false }
+    foreach ($width in @(32, 60, 79, 110)) {
+        $line = [Text.StringBuilder]::new()
+        $screen = @(foreach ($chunk in (Write-PCFixerDashboard -Compatibility $fixtureWindows -Groups $groups -Width $width 6>&1)) {
+            [void]$line.Append($chunk.MessageData.Message)
+            if (-not $chunk.MessageData.NoNewLine) {
+                $line.ToString()
+                [void]$line.Clear()
+            }
+        })
+        $overflow = @($screen | Where-Object { $_.Length -gt $width })
+        Assert-PCFixerIntegration ($overflow.Count -eq 0) ("The {0}-column dashboard wraps some content." -f $width)
+        $header = ($screen -join ' ')
+        $hasContent = $header -match 'PCFixer' -and $header -match '[▀▄█]' -and $header -match '01\s+Sistem profili' -and $header -match '24\s+Uygulama testi'
+        Assert-PCFixerIntegration $hasContent ("The {0}-column dashboard is missing branding or navigation." -f $width)
+    }
+    $profile = Invoke-PCFixerTestJson -Arguments @('-Action','Profile')
+    $validRuntime = $profile.Compatibility.IsSupported -and $profile.Compatibility.PowerShellVersion -match '^5\.1\.'
+    Assert-PCFixerIntegration $validRuntime 'Profile failed to report a supported Windows PowerShell 5.1 runtime.'
+    $preview = Invoke-PCFixerTestJson -Arguments @('-Action','CleanupPreview')
+    Assert-PCFixerIntegration ($preview.PSObject.Properties.Name -contains 'Count') 'Cleanup preview returned an invalid JSON document.'
+
+    $header = 'Application,ProcessID,SwapChainAddress,PresentedFrameTimeMs'
+    [IO.File]::WriteAllLines($beforePath, [string[]]@($header, 'test.exe,20,0xb,10', 'test.exe,20,0xb,10', 'test.exe,20,0xb,10'))
+    [IO.File]::WriteAllLines($afterPath, [string[]]@($header, 'test.exe,21,0xc,8', 'test.exe,21,0xc,8', 'test.exe,21,0xc,8'))
+    $frame = Invoke-PCFixerTestJson -Arguments @('-Action','Frames','-Path',$beforePath)
+    Assert-PCFixerIntegration ($frame.AverageFps -eq 100 -and $frame.FrameIntervals -ge 2) 'CLI frame measurements differ from the fixture.'
+    $targets = @(Invoke-PCFixerTestJson -Arguments @('-Action','Targets','-Path',$beforePath))
+    Assert-PCFixerIntegration ($targets.Count -eq 1 -and $targets[0].Application -eq 'test.exe') 'CLI CSV target selection failed.'
+
+    $context = @{
+        Scenario = 'Fixture'; GraphicsSettings = 'Test'; Hardware = 'Test'; Driver = 'Test'
+        WindowsBuild = [string]$profile.Compatibility.BuildNumber; GameVersion = 'Test'; CaptureTool = 'Test'
+        BenchmarkDurationSeconds = 30
+    }
+    $manifest = @{ BeforePath = @($beforePath); AfterPath = @($afterPath); BeforeContext = $context; AfterContext = $context }
+    [IO.File]::WriteAllText($manifestPath, (ConvertTo-Json -InputObject $manifest -Depth 4), [Text.Encoding]::UTF8)
+    $ab = Invoke-PCFixerTestJson -Arguments @('-Action','Compare','-Manifest',$manifestPath)
+    $validComparison = $ab.Before.AverageFps -eq 100 -and $ab.After.AverageFps -eq 125 -and -not $ab.EvidencePassed
+    Assert-PCFixerIntegration $validComparison 'CLI comparison failed to distinguish measured fixture rates from evidence eligibility.'
+
+    Initialize-PCFixerLogCompression -PrivateDirectory $directory
+    [IO.File]::WriteAllText("$ledgerPrefix.staging", 'intent')
+    [PCFixer.JournalFiles]::PublishIntent($ledgerPrefix)
+    Assert-PCFixerIntegration (-not [IO.File]::Exists("$ledgerPrefix.staging") -and [IO.File]::ReadAllText("$ledgerPrefix.intent.json") -eq 'intent') 'Native journal publication was not atomic.'
+    [IO.File]::WriteAllText("$ledgerPrefix.staging", 'second intent')
+    $noOverwrite = $false
+    try { [PCFixer.JournalFiles]::PublishIntent($ledgerPrefix) } catch { $noOverwrite = $true }
+    Assert-PCFixerIntegration ($noOverwrite -and [IO.File]::ReadAllText("$ledgerPrefix.intent.json") -eq 'intent') 'Journal publication overwrote an existing intent.'
+    $data = New-Object byte[] (2MB)
+    for ($index = 0; $index -lt $data.Length; $index += 1024) { $data[$index] = 42 }
+    [IO.File]::WriteAllBytes($binaryPath, $data)
+    [IO.File]::SetLastWriteTimeUtc($binaryPath, [DateTime]::UtcNow.AddDays(-60))
+    $hash = (Get-FileHash -LiteralPath $binaryPath -Algorithm SHA256).Hash
+    $lastWrite = [IO.File]::GetLastWriteTimeUtc($binaryPath).Ticks
+    $type = [PCFixer.CbsLogCompression]
+    $refused = $false
+    try { $null = $type::Inspect($binaryPath) }
+    catch { $refused = $_.Exception.Message -match 'canonical rotated Windows CBS logs' }
+    Assert-PCFixerIntegration $refused 'The native cleanup scope accepted an application-owned path.'
+
+    $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($binaryPath))
+    if ($drive.DriveType -eq 'Fixed' -and $drive.DriveFormat -eq 'NTFS') {
+        $open = $type.GetMethod('Open', [Reflection.BindingFlags]'NonPublic,Static')
+        $writeCompression = $type.GetMethod('WriteCompression', [Reflection.BindingFlags]'NonPublic,Static')
+        $defaultStream = $type.GetMethod('AssertOnlyDefaultStream', [Reflection.BindingFlags]'NonPublic,Static')
+        $readSnapshot = $type.GetMethod('ReadSnapshot', [Reflection.BindingFlags]'NonPublic,Static')
+        $handle = $open.Invoke($null, [object[]]@([string]$binaryPath, [uint32]3221225472, [uint32]0, [uint32]2097152))
+        try {
+            $null = $defaultStream.Invoke($null, [object[]]@($handle.PSObject.BaseObject))
+            $original = $readSnapshot.Invoke($null, [object[]]@($handle.PSObject.BaseObject))
+            $null = $writeCompression.Invoke($null, [object[]]@($handle.PSObject.BaseObject, [uint16]1))
+            $compressed = $readSnapshot.Invoke($null, [object[]]@($handle.PSObject.BaseObject))
+            Assert-PCFixerIntegration ($original.Identity -eq $compressed.Identity -and $original.Length -eq $compressed.Length -and
+                $compressed.Allocation -lt $original.Allocation) 'NTFS did not report valid identity and allocation after compression.'
+        }
+        finally { $handle.Dispose() }
+        Assert-PCFixerIntegration ([bool]([IO.File]::GetAttributes($binaryPath) -band [IO.FileAttributes]::Compressed)) 'NTFS did not report compression.'
+        $handle = $open.Invoke($null, [object[]]@([string]$binaryPath, [uint32]3221225472, [uint32]0, [uint32]2097152))
+        try { $null = $writeCompression.Invoke($null, [object[]]@($handle.PSObject.BaseObject, [uint16]0)) }
+        finally { $handle.Dispose() }
+        Assert-PCFixerIntegration (-not ([IO.File]::GetAttributes($binaryPath) -band [IO.FileAttributes]::Compressed)) 'NTFS did not restore compression state.'
+        Assert-PCFixerIntegration ((Get-FileHash -LiteralPath $binaryPath -Algorithm SHA256).Hash -eq $hash -and
+            [IO.File]::GetLastWriteTimeUtc($binaryPath).Ticks -eq $lastWrite) 'NTFS round-trip did not preserve bytes and last-write time.'
+    }
+    else { Write-Host 'Native compression round-trip skipped because the fixture volume is not local fixed NTFS.' }
+
+    function Get-PCFixerCompatibility { [pscustomobject]@{ IsSupported = $true; IsAdministrator = $true } }
+    function Write-PCFixerProgress { param($Percent, $Stage) }
+    function Invoke-PCFixerNative {
+        param($Tool, $Arguments, $Stage)
+        [pscustomobject]@{ Tool = $Tool; Arguments = $Arguments }
+    }
+    $integrity = @(Invoke-PCFixerSystemCheck -Check Integrity)
+    $toolsAndFlags = ($integrity | ForEach-Object { '{0} {1}' -f $_.Tool, $_.Arguments }) -join '|'
+    Assert-PCFixerIntegration ($toolsAndFlags -ceq 'dism.exe /English /Online /Cleanup-Image /ScanHealth|dism.exe /English /Online /Cleanup-Image /CheckHealth|sfc.exe /verifyonly') 'Unexpected Windows integrity dispatch.'
+}
+finally {
+    foreach ($artifact in $artifacts) { [IO.File]::Delete($artifact) }
+    [IO.Directory]::Delete($directory, $false)
+}
+
+Write-Host 'Integration tests passed (CMD, dashboard widths, JSON, CSV comparison, scope check and NTFS round-trip).'

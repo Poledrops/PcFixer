@@ -1,0 +1,109 @@
+﻿#requires -Version 5.1
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version 2.0
+. (Join-Path $PSScriptRoot '..\Modules\AutomaticMaintenance.ps1')
+
+function Assert-MaintenanceTest {
+    param([bool]$Condition, [string]$Message)
+    if (-not $Condition) { throw $Message }
+}
+
+$script:adminSession = $false
+$script:restartAtAudit = 'NotReported'
+$script:restartAtApply = 'NotReported'
+$script:cancelAfterProfile = $false
+$script:cancelDuringIntegrity = $false
+$script:diskExitCode = 0
+$script:events = [Collections.Generic.List[string]]::new()
+
+function Write-PCFixerProgress { param($Percent, $Stage) }
+function Get-PCFixerCompatibility {
+    [pscustomobject]@{ IsSupported = $true; IsNativeProcess = $true; IsAdministrator = $script:adminSession; SystemDrive = 'C:' }
+}
+function Get-PCFixerProfile {
+    param([switch]$ProbeGateway)
+    $script:events.Add('Profile')
+    [pscustomobject]@{
+        Disk = [pscustomobject]@{ Volumes = @(
+            [pscustomobject]@{ DriveLetter = 'C'; CanAnalyze = $true }
+            [pscustomobject]@{ DriveLetter = 'X'; CanAnalyze = $false }
+        ) }
+        Recommendations = @()
+    }
+}
+function Get-PCFixerHealthAudit {
+    param($Days)
+    $script:events.Add('Health')
+    [pscustomobject]@{ WindowsUpdate = [pscustomobject]@{ State = $script:restartAtAudit }; Findings = @() }
+}
+function Get-PCFixerStorageHealth {
+    [pscustomobject]@{
+        PhysicalDisks = [pscustomobject]@{ InventoryState = 'Available' }
+        BitLocker = [pscustomobject]@{ SourceState = 'Available' }
+        SystemRestore = [pscustomobject]@{ SourceState = 'Available' }
+    }
+}
+function Restore-PCFixerInterruptedSession { $script:events.Add('Recover') }
+function Get-PCFixerSystemPerformance {
+    param($Samples, $IntervalSeconds)
+    [pscustomobject]@{ Samples = @(1..$Samples); UnavailableCounters = @() }
+}
+function Invoke-PCFixerSystemCheck {
+    param([string]$Check, [string]$DriveLetter, [scriptblock]$StopRequested, [switch]$QuietProgress)
+    $script:events.Add(('{0}:{1}' -f $Check, $DriveLetter))
+    if ($Check -eq 'Integrity' -and $script:cancelDuringIntegrity) { $null = & $StopRequested; return }
+    [pscustomobject]@{ ExitCode = $(if ($Check -eq 'Disk') { $script:diskExitCode } else { 0 }) }
+}
+function Get-PCFixerCleanupPreview {
+    $script:events.Add('Preview')
+    [pscustomobject]@{ Available = $true; Count = 1; Candidates = @([pscustomobject]@{ Name = 'CbsPersist_20250101000000.log' }) }
+}
+function Get-PCFixerPendingRestart {
+    [pscustomobject]@{ State = $script:restartAtApply }
+}
+function Invoke-PCFixerProtectedLogCleanup {
+    param([object[]]$Candidates, [scriptblock]$Preflight)
+    $script:events.Add('Preflight')
+    & $Preflight
+    if ($Candidates.Count -ne 1) { throw 'Unexpected log count.' }
+    $script:events.Add('Apply')
+    [pscustomobject]@{ Id = 'fixture' }
+}
+
+$normal = Invoke-PCFixerAutomaticMaintenance
+Assert-MaintenanceTest (-not $normal.Failed -and ($script:events -join ',') -eq 'Profile,Health,Preview') 'Standard sessions must only read and preview.'
+Assert-MaintenanceTest (@($normal.Results | Where-Object Durum -eq 'Önizleme').Count -eq 1) 'Standard session should report the cleanup candidate.'
+
+$script:adminSession = $true
+$script:events.Clear()
+$admin = Invoke-PCFixerAutomaticMaintenance
+$expectedOrder = 'Profile,Health,Recover,Integrity:,ComponentStore:,Disk:C,DiskOptimization:C,Preview,Preflight,Apply'
+Assert-MaintenanceTest (-not $admin.Failed -and (($script:events -join ',') -ceq $expectedOrder)) 'Administrator flow must check first, then apply once and avoid ineligible drives.'
+
+foreach ($status in @('Required','Unknown')) {
+    $script:events.Clear()
+    $script:restartAtAudit = $status
+    $paused = Invoke-PCFixerAutomaticMaintenance
+    Assert-MaintenanceTest (-not $paused.Failed -and $script:events -notcontains 'Preflight') 'Incomplete update status must block automatic cleanup.'
+}
+$script:restartAtAudit = 'NotReported'
+$script:restartAtApply = 'Required'
+$script:events.Clear()
+$late = Invoke-PCFixerAutomaticMaintenance
+Assert-MaintenanceTest ($late.Failed -and $script:events -contains 'Preflight' -and $script:events -notcontains 'Apply') 'Update status must be rechecked at the protected write boundary.'
+$script:restartAtApply = 'NotReported'
+$script:diskExitCode = 1
+$script:events.Clear()
+$badDisk = Invoke-PCFixerAutomaticMaintenance
+Assert-MaintenanceTest ($badDisk.Failed -and $script:events -notcontains 'Preflight' -and $script:events -notcontains 'DiskOptimization:C') 'Failed disk checks must block maintenance on that volume.'
+$script:diskExitCode = 0
+
+$script:events.Clear()
+$cancelled = Invoke-PCFixerAutomaticMaintenance -StopRequested { $script:events -contains 'Profile' }
+Assert-MaintenanceTest ($cancelled.Cancelled -and ($script:events -join ',') -eq 'Profile') 'Cancellation must not begin the next stage.'
+$script:events.Clear()
+$script:cancelDuringIntegrity = $true
+$cancelledDuringScan = Invoke-PCFixerAutomaticMaintenance -StopRequested { $script:events -contains 'Integrity:' }
+Assert-MaintenanceTest ($cancelledDuringScan.Cancelled -and $script:events -notcontains 'ComponentStore:' -and $script:events -notcontains 'Apply') 'Cancellation during a native stage must stop later work.'
+
+Write-Host 'Automatic maintenance tests passed (permissions, safe sequence, write preflight, disk failures and cancellation).'

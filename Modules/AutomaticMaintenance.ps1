@@ -1,0 +1,191 @@
+﻿function Assert-PCFixerAutomaticWritePreflight {
+    if ((Get-PCFixerPendingRestart).State -ne 'NotReported') {
+        throw 'Windows Update yeniden başlatma durumu doğrulanamadı veya yeniden başlatma gerekiyor.'
+    }
+}
+
+function Invoke-PCFixerAutomaticScan {
+    param([string]$Check, [string]$DriveLetter, [scriptblock]$StopRequested)
+
+    $params = @{ Check = $Check; StopRequested = $StopRequested; QuietProgress = $true }
+    if ($DriveLetter) { $params.DriveLetter = $DriveLetter }
+    $results = @(Invoke-PCFixerSystemCheck @params)
+    if (& $StopRequested) { return }
+    if ($results.Count -eq 0 -or @($results | Where-Object { $_.ExitCode -ne 0 }).Count -gt 0) {
+        throw 'Windows aracı taramayı sıfır çıkış koduyla tamamlamadı. Ayrıntılar komut çıktısında.'
+    }
+}
+
+function Invoke-PCFixerAutomaticMaintenance {
+    param(
+        [ValidateRange(1,30)][int]$EventDays = 7,
+        [switch]$ProbeGateway,
+        [scriptblock]$StopRequested
+    )
+
+    $compatibility = Get-PCFixerCompatibility
+    if (-not $compatibility.IsSupported -or -not $compatibility.IsNativeProcess) {
+        throw 'Otomatik bakım için desteklenen Windows istemcisi ve yerel PowerShell gerekir.'
+    }
+    $state = @{
+        Cancelled = $false
+        JournalReady = $false
+        NativeIntegrityComplete = $false
+        ComponentStoreComplete = $false
+        SystemDiskChecked = $false
+        Profile = $null
+        Health = $null
+        Storage = $null
+        Performance = $null
+        Cleanup = $null
+        EligibleVolumes = @()
+        CheckedVolumes = @()
+    }
+    # Not: Betik blokları dinamik kapsamla çözüldüğünden, iç fonksiyonlardaki $StopRequested
+    # parametresiyle çakışmaması için kullanıcı geri çağrısı ayrı bir adla saklanır.
+    $userStopRequested = $StopRequested
+    $shouldStop = {
+        if (-not $state.Cancelled -and $userStopRequested -and (& $userStopRequested)) { $state.Cancelled = $true }
+        $state.Cancelled
+    }
+
+    $stages = @(
+        @{ Name = 'Sistem ve donanım'; Run = {
+            $state.Profile = Get-PCFixerProfile -ProbeGateway:$ProbeGateway
+            $state.EligibleVolumes = @($state.Profile.Disk.Volumes | Where-Object {
+                $_.CanAnalyze -and $_.DriveLetter -match '\A[A-Za-z]\z'
+            })
+            @{ Status = 'Tamamlandı'; Detail = 'Donanım, bellek, disk, ağ ve başlangıç profili alındı.' }
+        }}
+        @{ Name = 'Güvenlik ve güncelleme'; Run = {
+            $state.Health = Get-PCFixerHealthAudit -Days $EventDays
+            $pending = switch ($state.Health.WindowsUpdate.State) {
+                'Required' { 'Yeniden başlatma gerekiyor.' }
+                'NotReported' { 'Windows Update yeniden başlatma bildirmedi.' }
+                default { 'Yeniden başlatma durumu okunamadı.' }
+            }
+            @{ Status = 'Tamamlandı'; Detail = $pending }
+        }}
+        @{ Name = 'Disk ve kurtarma sağlığı'; Run = {
+            $state.Storage = Get-PCFixerStorageHealth
+            @{ Status = 'Tamamlandı'; Detail = ('Disk envanteri {0} | BitLocker {1} | Geri yükleme {2}' -f
+                $state.Storage.PhysicalDisks.InventoryState, $state.Storage.BitLocker.SourceState, $state.Storage.SystemRestore.SourceState) }
+        }}
+        @{ Name = 'İşlem kurtarma'; Admin = $true; Run = {
+            $records = @(Restore-PCFixerInterruptedSession)
+            $state.JournalReady = $true
+            $detail = if ($records.Count) { "$($records.Count) yarım işlem geri alındı." } else { 'Yarım işlem bulunamadı.' }
+            @{ Status = 'Tamamlandı'; Detail = $detail }
+        }}
+        @{ Name = 'Performans sayaçları'; Run = {
+            $state.Performance = Get-PCFixerSystemPerformance -Samples 5 -IntervalSeconds 1
+            @{ Status = 'Tamamlandı'; Detail = ('{0} örnek | Erişilemeyen sayaç grubu {1}' -f
+                @($state.Performance.Samples).Count, @($state.Performance.UnavailableCounters).Count) }
+        }}
+        @{ Name = 'Windows bütünlüğü'; Admin = $true; Run = {
+            Invoke-PCFixerAutomaticScan -Check Integrity -StopRequested $shouldStop
+            if (& $shouldStop) { return }
+            $state.NativeIntegrityComplete = $true
+            @{ Status = 'Tamamlandı'; Detail = 'DISM ve SFC taramaları çalıştı. Bulgular Windows çıktısında.' }
+        }}
+        @{ Name = 'Bileşen deposu'; Admin = $true; Run = {
+            Invoke-PCFixerAutomaticScan -Check ComponentStore -StopRequested $shouldStop
+            if (& $shouldStop) { return }
+            $state.ComponentStoreComplete = $true
+            @{ Status = 'Tamamlandı'; Detail = 'Bileşen deposu analiz edildi.' }
+        }}
+        @{ Name = 'Disk denetimi'; Admin = $true; Run = {
+            if ($state.EligibleVolumes.Count -eq 0) { return @{ Status = 'Atlandı'; Detail = 'Denetime uygun yerel NTFS birimi yok.' } }
+            $failed = @(
+                foreach ($volume in $state.EligibleVolumes) {
+                    if (& $shouldStop) { break }
+                    try {
+                        Invoke-PCFixerAutomaticScan -Check Disk -DriveLetter $volume.DriveLetter -StopRequested $shouldStop
+                        if (-not (& $shouldStop)) {
+                            $state.CheckedVolumes += $volume
+                            if (($volume.DriveLetter + ':') -eq $compatibility.SystemDrive) { $state.SystemDiskChecked = $true }
+                        }
+                    }
+                    catch { Write-Host $_.Exception.Message -ForegroundColor Yellow; $volume.DriveLetter }
+                }
+            )
+            if (& $shouldStop) { return }
+            if ($failed.Count) { throw ('Denetim hatası olan birimler: ' + ($failed -join ', ')) }
+            @{ Status = 'Tamamlandı'; Detail = 'Uygun yerel birimler CHKDSK ile salt okunur tarandı.' }
+        }}
+        @{ Name = 'Disk optimizasyon analizi'; Admin = $true; Run = {
+            if ($state.CheckedVolumes.Count -eq 0) { return @{ Status = 'Atlandı'; Detail = 'Disk denetimini tamamlayan uygun birim yok.' } }
+            $failed = @(foreach ($volume in $state.CheckedVolumes) {
+                if (& $shouldStop) { break }
+                try { Invoke-PCFixerAutomaticScan -Check DiskOptimization -DriveLetter $volume.DriveLetter -StopRequested $shouldStop }
+                catch { Write-Host $_.Exception.Message -ForegroundColor Yellow; $volume.DriveLetter }
+            })
+            if (& $shouldStop) { return }
+            if ($failed.Count) { throw ('Optimizasyon analizi başarısız birimler: ' + ($failed -join ', ')) }
+            @{ Status = 'Tamamlandı'; Detail = 'Windows, uygun yerel birimleri analiz etti.' }
+        }}
+        @{ Name = 'Geri alınabilir CBS temizliği'; Run = {
+            $preview = Get-PCFixerCleanupPreview
+            if (-not $preview.Available) { return @{ Status = 'Atlandı'; Detail = $preview.Detail } }
+            if ($preview.Count -eq 0) { return @{ Status = 'Atlandı'; Detail = 'Sıkıştırılacak uygun eski CBS günlüğü yok.' } }
+            if (-not $compatibility.IsAdministrator) {
+                return @{ Status = 'Önizleme'; Detail = "$($preview.Count) aday bulundu. Sıkıştırma için yönetici CMD gerekir." }
+            }
+            if (-not $state.JournalReady -or -not $state.NativeIntegrityComplete -or -not $state.ComponentStoreComplete -or -not $state.SystemDiskChecked) {
+                return @{ Status = 'Atlandı'; Detail = 'İşlem günlüğü, bütünlük taraması veya sistem diski denetimi doğrulanmadı.' }
+            }
+            if ($null -eq $state.Health -or $state.Health.WindowsUpdate.State -ne 'NotReported') {
+                return @{ Status = 'Atlandı'; Detail = 'Windows Update yeniden başlatma önkoşulu sağlanmadı.' }
+            }
+            if (& $shouldStop) { return }
+            $state.Cleanup = Invoke-PCFixerProtectedLogCleanup -Candidates @($preview.Candidates) -Preflight ${function:Assert-PCFixerAutomaticWritePreflight}
+            if ($null -eq $state.Cleanup) { return @{ Status = 'Atlandı'; Detail = 'Güvenlik denetiminden geçen günlük kalmadı.' } }
+            @{ Status = 'Tamamlandı'; Detail = ('İşlem kimliği {0}' -f $state.Cleanup.Id) }
+        }}
+        @{ Name = 'Onarım ve FPS ayarı'; Run = {
+            @{ Status = 'Atlandı'; Detail = 'Genel Windows onarımı tam geri alma gerektirir. Kalıcı FPS ayarı için oyun A/B ölçümü gerekir.' }
+        }}
+    )
+    $results = @(for ($index = 0; $index -lt $stages.Count; $index++) {
+        if (& $shouldStop) { break }
+        $stage = $stages[$index]
+        Write-PCFixerProgress ([int][Math]::Floor(100.0 * $index / $stages.Count)) $stage.Name
+        if ($stage['Admin'] -and -not $compatibility.IsAdministrator) {
+            $outcome = @{ Status = 'Atlandı'; Detail = 'Yönetici CMD gerekir.' }
+        }
+        else {
+            try { $outcome = & $stage.Run }
+            catch { $outcome = @{ Status = 'Hata'; Detail = $_.Exception.Message } }
+        }
+        if (& $shouldStop) {
+            if ($null -eq $outcome) { $outcome = @{ Status = 'Durduruldu'; Detail = 'Bir sonraki işleme geçilmedi.' } }
+            [pscustomobject]@{ Adım = $stage.Name; Durum = $outcome.Status; Ayrıntı = $outcome.Detail }
+            break
+        }
+        [pscustomobject]@{ Adım = $stage.Name; Durum = $outcome.Status; Ayrıntı = $outcome.Detail }
+    })
+    if (-not $state.Cancelled) { Write-PCFixerProgress 100 'Bakım raporu hazır.' }
+    [pscustomobject]@{
+        Cancelled = $state.Cancelled
+        Failed = @($results | Where-Object Durum -eq 'Hata').Count -gt 0
+        Results = $results
+        Recommendations = $(if ($null -ne $state.Profile) { $state.Profile.Recommendations })
+        Findings = $(if ($null -ne $state.Health) { $state.Health.Findings })
+    }
+}
+
+function Write-PCFixerAutomaticReport {
+    param($Report)
+    Write-Host ''
+    $title = if ($Report.Cancelled) { 'Bakım güvenli adım sınırında durduruldu.' } else { 'Otomatik bakım raporu' }
+    Write-Host $title -ForegroundColor Cyan
+    if (@($Report.Results).Count) { $Report.Results | Format-Table -Wrap -AutoSize | Out-Host }
+    if ($Report.Findings) {
+        Write-Host 'Güvenlik bulguları' -ForegroundColor Cyan
+        $Report.Findings | Format-Table -Wrap -AutoSize | Out-Host
+    }
+    if ($Report.Recommendations) {
+        Write-Host 'Sistem önerileri' -ForegroundColor Cyan
+        $Report.Recommendations | Format-Table -Wrap -AutoSize | Out-Host
+    }
+}
