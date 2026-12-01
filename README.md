@@ -56,10 +56,19 @@ Standart CMD'de donanım, güvenlik, depolama ve performans ölçümleri ile tem
 | 7 | Bileşen deposu | Evet | DISM bileşen deposu analizi. |
 | 8 | Disk denetimi | Evet | Uygun yerel birimlerde salt okunur CHKDSK. |
 | 9 | Disk optimizasyon analizi | Evet | Yalnızca 8. adımı geçen birimlerde analiz. Değişiklik yapmaz. |
-| 10 | Geri alınabilir CBS temizliği | Kısmen | Standart CMD'de yalnızca önizleme. Yönetici CMD'de 4, 6, 7 ve sistem diski denetimi tamamlanmışsa ve yeniden başlatma beklenmiyorsa uygulanır. Güncelleme durumu yazma anında bir kez daha denetlenir. |
-| 11 | Onarım ve FPS ayarı | - | Her zaman atlanır. Genel onarım tam geri alma, kalıcı FPS ayarı oyun A/B ölçümü gerektirir. |
+| 10 | Sürücü durumu | Hayır | Ekran, ağ, ses, Bluetooth ve depolama sürücülerinin sürüm, tarih ve imza durumu. İmzasız veya 2 yıldan eski sürücüler rapora yazılır, hiçbir şey değiştirilmez. |
+| 11 | Geri alınabilir CBS temizliği | Kısmen | Standart CMD'de yalnızca önizleme. Yönetici CMD'de 4, 6, 7 ve sistem diski denetimi tamamlanmışsa ve yeniden başlatma beklenmiyorsa uygulanır. Güncelleme durumu yazma anında bir kez daha denetlenir. |
+| 12 | Onarım ve FPS ayarı | - | Her zaman atlanır. Genel onarım tam geri alma, kalıcı FPS ayarı oyun A/B ölçümü gerektirir. |
 
-Yönetici gerektiren adımlar standart CMD'de `Atlandı` olarak raporlanır. Bir adım hata verirse sonraki adımlar sürer, ancak ona bağlı yazma işlemleri çalışmaz. Örneğin CHKDSK başarısız olan birimde optimizasyon analizi ve CBS temizliği yapılmaz. Hata durumunda rapor `Failed` olarak işaretlenir.
+Yönetici gerektiren adımlar standart CMD'de `Atlandı` olarak raporlanır.
+
+### Raporu dosyaya kaydetme
+
+```cmd
+pcfixer.cmd -Action AutoMaintenance -ReportPath "C:\Raporlar\bakim.html"
+```
+
+`-ReportPath` `.html` (tek dosya, açık/koyu tema) veya `.json` kabul eder. Klasör önceden var olmalıdır. Mevcut bir dosyanın üzerine **yazılmaz**. Rapor bilgisayar adı, hesap adı veya donanım kimliği içermez. Yalnızca Windows sürümünü, adım sonuçlarını, güvenlik ve sürücü bulgularını ve önerileri yazar. Ayrıntılı menüden başlatılan bakım da aynı parametreyi kullanır. Bir adım hata verirse sonraki adımlar sürer, ancak ona bağlı yazma işlemleri çalışmaz. Örneğin CHKDSK başarısız olan birimde optimizasyon analizi ve CBS temizliği yapılmaz. Hata durumunda rapor `Failed` olarak işaretlenir.
 
 Çalışırken **0** güvenli durdurmayı ister. Etkin Windows komutu veya geri alınabilir işlem tamamlanınca sonraki adımlara geçilmeden çıkılır.
 
@@ -85,6 +94,7 @@ Tüm komutlar `pcfixer.cmd -Action <Ad>` biçimindedir. Raporlayan komutlar `-Js
 | Disk denetimi | `-Action DiskCheck -DriveLetter C` | **Yönetici.** CHKDSK durum taraması |
 | Optimizasyon analizi | `-Action DiskOptimization -DriveLetter C` | **Yönetici.** Uygun yerel NTFS birimlerinde `defrag /A` analizi |
 | Bütünlük denetimi | `-Action Integrity` | **Yönetici.** DISM `/ScanHealth`, `/CheckHealth` ve SFC `/verifyonly` |
+| Sürücü durumu | `-Action Drivers -Json` | Ekran, ağ, ses, Bluetooth ve depolama sürücülerinin sağlayıcı, sürüm, tarih, yaş ve imza durumu. Aygıt kimliği toplanmaz. |
 | Bileşen deposu | `-Action ComponentStore` | **Yönetici.** DISM bileşen deposu boyutu ve bakım önerisi |
 | Temizlik önizleme | `-Action CleanupPreview` | Sıkıştırmaya aday eski CBS günlükleri |
 | Alan kazanımı | `-Action Cleanup` | **Yönetici.** Uygun CBS günlüklerinde yerinde NTFS sıkıştırma |
@@ -202,7 +212,7 @@ Test dosyalarını tek tek çalıştırmak için (Windows PowerShell 5.1):
 for %f in (Tests\*.Tests.ps1) do powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "%f"
 ```
 
-Her test dosyası geçince bir "passed" satırı yazar ve 0 ile çıkar. Kapsam: değerlendirme, sağlık, depolama, performans, süreç izleme, işlem günlüğü, otomatik bakım, bütünleşme (CMD, JSON, CSV, NTFS) ve doğrulama.
+Her test dosyası geçince bir "passed" satırı yazar ve 0 ile çıkar. Kapsam: değerlendirme, sağlık, depolama, performans, süreç izleme, işlem günlüğü, sürücü, rapor dışa aktarma, otomatik bakım, bütünleşme (CMD, JSON, CSV, NTFS) ve doğrulama.
 
 ## Bilinen sınırlar
 

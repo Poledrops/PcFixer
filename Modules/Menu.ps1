@@ -52,6 +52,7 @@
                 '22' = @('Süreç izleme', 'ProcessTrace')
                 '23' = @('Birleşik denetim', 'FullAudit')
                 '24' = @('Uygulama testi', 'Verify')
+                '25' = @('Sürücü durumu', 'Drivers')
             }
         }
     )
