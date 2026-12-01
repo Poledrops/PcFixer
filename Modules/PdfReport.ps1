@@ -437,6 +437,12 @@ tr { break-inside: avoid; } tbody tr:nth-child(even) td { background: var(--soft
     [void]$html.Append('<h2>7. Öneriler</h2>')
     [void]$html.Append((ConvertTo-PCFixerPdfTable -Headers @('Alan', 'Kanıt', 'İnceleme önerisi') -NoWrap @(0) -Rows $recommendationRows -Empty 'Öneri yok.'))
 
+    $trendRows = @(@(Get-PCFixerList $Report 'Trend') | ForEach-Object { , @((Get-PCFixerProp $_ 'Alan'), (Get-PCFixerProp $_ 'Değişim'), (Get-PCFixerProp $_ 'Ayrıntı')) })
+    if ($trendRows.Count) {
+        [void]$html.Append('<h2>8. Önceki bakıma göre değişim</h2>')
+        [void]$html.Append((ConvertTo-PCFixerPdfTable -Headers @('Alan', 'Değişim', 'Ayrıntı') -NoWrap @(0, 1) -Rows $trendRows))
+    }
+
     [void]$html.Append('<div class="note"><b>Kapsam ve sınırlar.</b> Bu rapor PCFixer tarafından yerel olarak üretildi. Hiçbir veri dışarı gönderilmedi. Raporda bilgisayar adı, hesap adı, seri numarası veya aygıt kimliği yer almaz. Standart oturumda DISM, SFC, CHKDSK ve CBS temizliği çalışmaz. Değerlendirme, Windows&#39;un bildirdiği sayaç ve durumlara dayanır, bir güvenlik denetiminin yerini tutmaz.</div>')
     [void]$html.Append('</body></html>')
     $html.ToString()

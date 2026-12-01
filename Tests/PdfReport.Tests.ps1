@@ -71,6 +71,11 @@ Assert-PdfTest (-not $html.Contains('<script>') -and $html.Contains('&lt;script&
 Assert-PdfTest (-not $html.Contains('<b>kartı</b>') -and $html.Contains('&lt;b&gt;kartı')) 'Driver names must be HTML-encoded.'
 $noContext = New-PCFixerPdfHtml -Report $bare
 Assert-PdfTest ($noContext.Contains('Kayıt yok.')) 'Empty tables must say so.'
+Assert-PdfTest (-not $noContext.Contains('Önceki bakıma göre')) 'No trend section without a trend.'
+$withTrend = New-Object psobject; foreach ($p in (New-PdfFixture -Unsigned $false).PSObject.Properties) { $withTrend | Add-Member -NotePropertyName $p.Name -NotePropertyValue $p.Value }
+$withTrend | Add-Member -NotePropertyName Trend -NotePropertyValue @([pscustomobject]@{ Alan = 'C: boş alan'; Değişim = 'Azaldı'; Ayrıntı = '%50 -> %8 <x>' })
+$trendHtml = New-PCFixerPdfHtml -Report $withTrend
+Assert-PdfTest ($trendHtml.Contains('Önceki bakıma göre değişim') -and $trendHtml.Contains('Azaldı') -and $trendHtml.Contains('&lt;x&gt;')) 'Trend section must render encoded rows.'
 
 # PDF dosyası
 $directory = Join-Path ([IO.Path]::GetTempPath()) ('pcfixer-pdf-test-' + [guid]::NewGuid().ToString('N'))
