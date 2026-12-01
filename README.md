@@ -89,7 +89,7 @@ pcfixer.cmd -Action AutoMaintenance -NoPdf                               & rem P
 
 ### Bakım geçmişi
 
-Tamamlanan her otomatik bakım, `%LOCALAPPDATA%PCFixerhistory.json` içine kimlik içermeyen kısa bir özet olarak eklenir (genel durum, uyarı sayıları, birim boş alanı, bellek). En çok 50 kayıt tutulur, durdurulan bakımlar kaydedilmez. Bir sonraki bakımda önceki ile fark tablosu gösterilir. Geçmiş yazılamazsa bakım etkilenmez.
+Tamamlanan her otomatik bakım, `%LOCALAPPDATA%PCFixerhistory.json` içine kimlik içermeyen kısa bir özet olarak eklenir (genel durum, uyarı sayıları, birim boş alanı, bellek). En çok 50 kayıt tutulur, durdurulan bakımlar kaydedilmez. Bir sonraki bakımda önceki ile fark tablosu konsolda ve PDF/HTML raporunda ("Önceki bakıma göre değişim") gösterilir. Geçmiş yazılamazsa bakım etkilenmez.
 
 ```cmd
 pcfixer.cmd -Action History -Json

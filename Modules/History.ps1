@@ -101,3 +101,14 @@ function Save-PCFixerHistoryAndCompare {
     }
     catch { Write-Host ('Geçmiş kaydedilemedi: {0}' -f $_.Exception.Message) -ForegroundColor Yellow; @() }
 }
+
+# Records the run, attaches the comparison to the report (for the PDF/HTML) and prints it.
+function Add-PCFixerReportTrend {
+    param($Report)
+    $trend = @(Save-PCFixerHistoryAndCompare -Report $Report)
+    $Report | Add-Member -NotePropertyName Trend -NotePropertyValue $trend -Force
+    if ($trend.Count) {
+        Write-Host 'Önceki bakıma göre değişim' -ForegroundColor Cyan
+        $trend | Format-Table -Wrap -AutoSize | Out-Host
+    }
+}

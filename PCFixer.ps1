@@ -90,8 +90,7 @@ function Invoke-PCFixerAction {
         'AutoMaintenance' {
             $report = Invoke-PCFixerAutomaticMaintenance -EventDays $EventDays -ProbeGateway:$ProbeGateway
             Write-PCFixerAutomaticReport $report
-            $trend = @(Save-PCFixerHistoryAndCompare -Report $report)
-            if ($trend.Count) { Write-Host 'Önceki bakıma göre değişim' -ForegroundColor Cyan; $trend | Format-Table -Wrap -AutoSize | Out-Host }
+            Add-PCFixerReportTrend $report
             Save-PCFixerMaintenanceOutputs -Report $report -ReportPath $ReportPath -NoPdf:$NoPdf
             if ($report.Failed) { exit 1 }
         }
@@ -302,6 +301,7 @@ function Show-PCFixerMenu {
                 try {
                     $report = Invoke-PCFixerAutomaticMaintenance -EventDays $EventDays -ProbeGateway:$ProbeGateway -StopRequested ${function:Test-PCFixerMaintenanceStopKey}
                     Write-PCFixerAutomaticReport $report
+                    Add-PCFixerReportTrend $report
                     Save-PCFixerMaintenanceOutputs -Report $report -ReportPath $ReportPath -NoPdf:$NoPdf
                     if ($report.Cancelled) { return }
                 }
