@@ -25,6 +25,19 @@ if /i "%~1"=="--elevated" (
     >&2 echo Yonetici yetkisi alinamadi.
     exit /b 1
 )
+
+rem JSON maintenance stays attached to the calling console.
+set "PCFIXER_MAINTENANCE="
+set "PCFIXER_MAINTENANCE_JSON="
+:check_maintenance_json
+if "%~1"=="" goto elevate
+if /i "%~1"=="-Action" if /i "%~2"=="AutoMaintenance" set "PCFIXER_MAINTENANCE=1"
+if /i "%~1"=="-Json" set "PCFIXER_MAINTENANCE_JSON=1"
+if defined PCFIXER_MAINTENANCE if defined PCFIXER_MAINTENANCE_JSON goto run_original
+shift /1
+goto check_maintenance_json
+
+:elevate
 set "PCFIXER_SELF=%~f0"
 set "PCFIXER_FWD=%*"
 "%PCFIXER_PS%" -NoLogo -NoProfile -Command "try { Start-Process -FilePath $env:ComSpec -ArgumentList ('/k', ('\"\"' + $env:PCFIXER_SELF + '\" --elevated\"')) -Verb RunAs -ErrorAction Stop } catch { exit 1 }" 2>nul
@@ -39,5 +52,6 @@ if /i "%~1"=="--elevated" (
     "%PCFIXER_PS%" -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0PCFixer.ps1" %PCFIXER_FWD%
     exit /b %ERRORLEVEL%
 )
+:run_original
 "%PCFIXER_PS%" -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0PCFixer.ps1" %*
 exit /b %ERRORLEVEL%

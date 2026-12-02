@@ -121,13 +121,18 @@ pcfixer.cmd -Action AutoMaintenance                                      & rem P
 pcfixer.cmd -Action AutoMaintenance -ReportPath "C:\Raporlar\bakim.pdf"  & rem PDF istenen yola
 pcfixer.cmd -Action AutoMaintenance -ReportPath "C:\Raporlar\bakim.html" & rem HTML/JSON + masaüstü PDF
 pcfixer.cmd -Action AutoMaintenance -NoPdf                               & rem PDF üretme
+pcfixer.cmd -Action AutoMaintenance -Json -NoPdf                         & rem JSON'u konsola yaz
 ```
 
 `-ReportPath` `.pdf`, `.html` (tek dosya, açık/koyu tema) veya `.json` kabul eder. Klasör önceden var olmalıdır. Ayrıntılı menüden başlatılan bakım da aynı parametreleri kullanır.
 
+`-Json` bakım raporunu standart çıktıya yazar ve mevcut CMD yetkileriyle çalışır. Yönetici denetimleri için komutu yönetici CMD'de başlatın. Dosyaya rapor kaydetmek için `-ReportPath` ile birlikte kullanılabilir. Etkileşimli güç planı ve ekran denemelerini ayrı komutla başlatın.
+
 ### Bakım geçmişi
 
 Tamamlanan her otomatik bakım `%LOCALAPPDATA%\PCFixer\history.json` dosyasına genel durum, eksik ölçüm alanları, uyarı sayıları, birim boş alanı ve bellek bilgisi içeren bir özet ekler. En çok 50 kayıt tutulur. Durdurulan bakımlar geçmişe eklenmez. Önceki bakımla karşılaştırmada önce kritik bulgu sayısı değerlendirilir. Ölçüm kapsamı değişmişse fark tablosu bunu gösterir. Geçmiş yazılamazsa bakım devam eder.
+
+Eşzamanlı bakım çalıştırmaları geçmişi sırayla günceller. Var olan dosya tek adımda değiştirilir. JSON bozuksa özgün dosya aynı klasörde `history.json.corrupt.*` adıyla saklanır ve yeni geçmiş oluşturulur.
 
 PDF ve HTML bakım raporlarındaki **Son 30 günün bakım trendi** bölümünde sürücü başına boş alan yüzdesiyle uyarı ve kritik bulgu sayısı aynı tarih ölçeğinde görünür. Grafik, yerel saate göre her günün son bakım kaydını kullanır. Önceki kayıtların grafiğini yeni bir bakım çalıştırmadan HTML olarak dışa aktarabilirsiniz.
 
@@ -140,7 +145,7 @@ pcfixer.cmd -Action History -ReportPath ".\bakim-gecmisi.html"
 
 Bir adım hata verirse sonraki bağımsız adımlar sürer. CHKDSK bulgu bildirirse veya taramayı tamamlayamazsa o birim optimizasyon analizine alınmaz. Sistem biriminin disk denetimi veya Windows bütünlüğü doğrulanamadığında bunlara bağlı yazma işlemleri atlanır. Araç denetimi tamamlayamadığında rapor `Failed` olarak işaretlenir.
 
-Çalışırken **0** güvenli durdurmayı ister. Etkin Windows komutu veya geri alınabilir işlem tamamlanınca sonraki adımlara geçilmeden çıkılır.
+Çalışırken **0** güvenli durdurmayı ister. Uzun DISM, SFC ve CHKDSK taramalarında tuşa basıldığında istek ekranda hemen görünür. Etkin Windows komutu veya geri alınabilir işlem tamamlanınca sonraki adımlara geçilmeden çıkılır.
 
 [CHKDSK](https://learn.microsoft.com/windows-server/administration/windows-commands/chkdsk) · [SFC](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/sfc) · [Checkpoint-Computer](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/checkpoint-computer?view=powershell-5.1)
 

@@ -35,13 +35,25 @@ function New-PCFixerHistorySnapshot {
 }
 
 function Read-PCFixerHistory {
-    param([string]$Path = (Get-PCFixerHistoryPath))
+    param([string]$Path = (Get-PCFixerHistoryPath), [switch]$Strict)
     if (-not [IO.File]::Exists($Path)) { return @() }
+    $stream = $reader = $null
     try {
-        $data = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8)) -ErrorAction Stop
+        $stream = [IO.File]::Open($Path, 'Open', 'Read', ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+        $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8)
+        $json = $reader.ReadToEnd()
+        try { $data = ConvertFrom-Json -InputObject $json -ErrorAction Stop }
+        catch { throw [IO.InvalidDataException]::new('Mevcut bakım geçmişi okunamadı.', $_.Exception) }
+        if ($Strict -and ($null -eq $data -and $json -notmatch '\A\s*\[\s*\]\s*\z')) {
+            throw [IO.InvalidDataException]::new('Mevcut bakım geçmişi okunamadı.')
+        }
         @($data | Where-Object { $null -ne $_ -and $_.Date })
     }
-    catch { @() }
+    catch { if ($Strict) { throw }; @() }
+    finally {
+        if ($reader) { $reader.Dispose() }
+        if ($stream) { $stream.Dispose() }
+    }
 }
 
 function Get-PCFixerHistoryTrend {
@@ -87,19 +99,51 @@ function Get-PCFixerHistoryTrend {
     [pscustomobject]@{ StartDate = $start; Days = $days }
 }
 
-# Appends atomically (temp file + move) and keeps only the newest entries.
 function Add-PCFixerHistoryEntry {
-    param([Parameter(Mandatory)]$Snapshot, [string]$Path = (Get-PCFixerHistoryPath))
+    param([Parameter(Mandatory)]$Snapshot, [string]$Path = (Get-PCFixerHistoryPath), [ref]$Previous)
+    $Path = [IO.Path]::GetFullPath($Path)
     $directory = [IO.Path]::GetDirectoryName($Path)
-    if (-not [IO.Directory]::Exists($directory)) { $null = [IO.Directory]::CreateDirectory($directory) }
-    $entries = @(@(Read-PCFixerHistory -Path $Path) + $Snapshot)
-    if ($entries.Count -gt $script:PCFixerHistoryLimit) { $entries = @($entries | Select-Object -Last $script:PCFixerHistoryLimit) }
-    $json = ConvertTo-Json -InputObject @($entries) -Depth 6
-    $temp = $Path + '.tmp'
-    [IO.File]::WriteAllText($temp, $json, [Text.UTF8Encoding]::new($false))
-    if ([IO.File]::Exists($Path)) { [IO.File]::Delete($Path) }
-    [IO.File]::Move($temp, $Path)
-    $Path
+    $null = [IO.Directory]::CreateDirectory($directory)
+    $lock = $null
+    $deadline = [Diagnostics.Stopwatch]::StartNew()
+    # Leave the lock file in place so every writer locks the same file.
+    while ($null -eq $lock) {
+        try { $lock = [IO.File]::Open($Path + '.lock', 'OpenOrCreate', 'ReadWrite', 'None') }
+        catch [IO.IOException] {
+            $code = $_.Exception.GetBaseException().HResult -band 0xffff
+            if ($code -notin @(32, 33) -or $deadline.ElapsedMilliseconds -ge 5000) { throw }
+            Start-Sleep -Milliseconds 50
+        }
+    }
+    $temp = $null
+    try {
+        $backup = [NullString]::Value
+        try { $existing = @(Read-PCFixerHistory -Path $Path -Strict) }
+        catch [IO.InvalidDataException] {
+            $existing = @()
+            $backup = $Path + '.corrupt.' + [guid]::NewGuid().ToString('N')
+        }
+        $entries = @($existing + $Snapshot | Select-Object -Last $script:PCFixerHistoryLimit)
+        $json = ConvertTo-Json -InputObject $entries -Depth 6
+        $candidate = $Path + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
+        $file = [IO.File]::Open($candidate, 'CreateNew', 'Write', 'None')
+        $temp = $candidate
+        try {
+            $bytes = [Text.Encoding]::UTF8.GetBytes($json)
+            $file.Write($bytes, 0, $bytes.Length)
+            $file.Flush($true)
+        }
+        finally { $file.Dispose() }
+        if ([IO.File]::Exists($Path)) { [IO.File]::Replace($temp, $Path, $backup) }
+        else { [IO.File]::Move($temp, $Path) }
+        $temp = $null
+        if ($null -ne $Previous) { $Previous.Value = $existing | Select-Object -Last 1 }
+        $Path
+    }
+    finally {
+        $lock.Dispose()
+        if ($temp) { [IO.File]::Delete($temp) }
+    }
 }
 
 function Compare-PCFixerHistory {
@@ -154,8 +198,8 @@ function Save-PCFixerHistoryAndCompare {
     if ($Report.Cancelled) { return @() }
     try {
         $snapshot = New-PCFixerHistorySnapshot -Report $Report
-        $previous = @(Read-PCFixerHistory -Path $Path) | Select-Object -Last 1
-        $null = Add-PCFixerHistoryEntry -Snapshot $snapshot -Path $Path
+        $previous = $null
+        $null = Add-PCFixerHistoryEntry -Snapshot $snapshot -Path $Path -Previous ([ref]$previous)
         @(Compare-PCFixerHistory -Previous $previous -Current $snapshot)
     }
     catch { Write-Host ('Geçmiş kaydedilemedi: {0}' -f $_.Exception.Message) -ForegroundColor Yellow; @() }
@@ -163,12 +207,12 @@ function Save-PCFixerHistoryAndCompare {
 
 # Records the run, attaches the comparison to the report (for the PDF/HTML) and prints it.
 function Add-PCFixerReportTrend {
-    param($Report, [string]$Path = (Get-PCFixerHistoryPath))
+    param($Report, [string]$Path = (Get-PCFixerHistoryPath), [switch]$Quiet)
     $trend = @(Save-PCFixerHistoryAndCompare -Report $Report -Path $Path)
     $Report | Add-Member -NotePropertyName Trend -NotePropertyValue $trend -Force
     $historyTrend = Get-PCFixerHistoryTrend -Entries @(Read-PCFixerHistory -Path $Path)
     $Report | Add-Member -NotePropertyName HistoryTrend -NotePropertyValue $historyTrend -Force
-    if ($trend.Count) {
+    if ($trend.Count -and -not $Quiet) {
         Write-Host 'Önceki bakıma göre değişim' -ForegroundColor Cyan
         $trend | Format-Table -Wrap -AutoSize | Out-Host
     }

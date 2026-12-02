@@ -65,6 +65,16 @@ try {
     for ($i = 0; $i -lt 55; $i++) { $null = Add-PCFixerHistoryEntry -Snapshot (New-PCFixerHistorySnapshot -Report (New-Report 50)) -Path $path }
     Assert-HistoryTest (@(Read-PCFixerHistory -Path $path).Count -eq 50) 'History must be capped at 50 entries.'
 
+    $original = [IO.File]::ReadAllText($path)
+    $hold = [IO.File]::Open($path, 'Open', 'Read', 'Read')
+    try {
+        $replaceFailed = $false
+        try { $null = Add-PCFixerHistoryEntry -Snapshot (New-PCFixerHistorySnapshot -Report (New-Report 20)) -Path $path }
+        catch [IO.IOException] { $replaceFailed = $true }
+        Assert-HistoryTest ($replaceFailed -and [IO.File]::ReadAllText($path) -ceq $original) 'A failed replacement must preserve the existing history.'
+    }
+    finally { $hold.Dispose() }
+
     [IO.File]::WriteAllText($path, '{bozuk', [Text.Encoding]::UTF8)
     Assert-HistoryTest (@(Read-PCFixerHistory -Path $path).Count -eq 0) 'Corrupt history must read as empty.'
     Assert-HistoryTest ((ConvertTo-Json -InputObject (New-PCFixerHistorySnapshot -Report (New-Report 50)) -Depth 5) -notmatch 'Machine|User') 'Snapshot must not hold identifiers.'
@@ -95,6 +105,8 @@ try {
     }
     Add-PCFixerReportTrend -Report $maintenanceReport -Path $path
     Assert-HistoryTest ($maintenanceReport.HistoryTrend.Days.Count -eq 1) 'Maintenance attaches the latest saved entry to its history chart.'
+    $backups = @([IO.Directory]::GetFiles([IO.Path]::GetDirectoryName($path), 'history.json.corrupt.*'))
+    Assert-HistoryTest ($backups.Count -eq 1 -and [IO.File]::ReadAllText($backups[0]) -eq '{bozuk') 'A corrupt history file must be preserved when recording resumes.'
     $maintenanceHtml = Export-PCFixerMaintenanceReport -Report $maintenanceReport -Path (Join-Path $dir 'maintenance.html')
     Assert-HistoryTest (([IO.File]::ReadAllText($maintenanceHtml)).Contains('Son 30 günün bakım trendi')) 'Maintenance HTML includes the chart.'
     Assert-HistoryTest ((New-PCFixerPdfHtml -Report $maintenanceReport).Contains('Son 30 günün bakım trendi')) 'Maintenance PDF markup includes the chart.'

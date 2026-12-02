@@ -140,6 +140,16 @@ try {
     }
     else { Write-Host 'Native compression round-trip skipped because the fixture volume is not local fixed NTFS.' }
 
+    $scanTimer = [Diagnostics.Stopwatch]::StartNew()
+    $pollTimes = [Collections.Generic.List[long]]::new()
+    $scan = Invoke-PCFixerNative -Tool 'WindowsPowerShell\v1.0\powershell.exe' `
+        -Arguments '-NoProfile -NonInteractive -Command "Start-Sleep -Milliseconds 900; exit 0"' -Stage 'Silent fixture' -OnPoll {
+            $pollTimes.Add($scanTimer.ElapsedMilliseconds)
+            $pollTimes.Count -eq 2
+        }
+    Assert-PCFixerIntegration ($scan.ExitCode -eq 0 -and $pollTimes.Count -eq 2 -and
+        ($scanTimer.ElapsedMilliseconds - $pollTimes[1]) -ge 500) 'A silent scan must acknowledge a stop request while the child continues to its normal exit.'
+
     function Get-PCFixerCompatibility { [pscustomobject]@{ IsSupported = $true; IsAdministrator = $true } }
     function Write-PCFixerProgress { param($Percent, $Stage) }
     function Invoke-PCFixerNative {

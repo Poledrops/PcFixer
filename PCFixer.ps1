@@ -51,6 +51,7 @@ PCFixer  |  Windows 10 / Windows 11
 
 pcfixer.cmd                                  Renkli etkileşimli menü
 pcfixer.cmd -Action AutoMaintenance           Güvenlik kontrollü otomatik bakım
+pcfixer.cmd -Action AutoMaintenance -Json -NoPdf    Bakım raporunu JSON olarak konsola yaz
 pcfixer.cmd -Action QuickCheck -Json          Disk alanı, güvenlik, güncelleme ve son olaylar
 pcfixer.cmd -Action IncidentTimeline -EventDays 7   Çökme ve sistem olayları çizelgesi
 pcfixer.cmd -Action IncidentTimeline -IncidentTime "2026-12-01 20:15"   Yerel saatin 15 dk çevresi
@@ -104,16 +105,32 @@ function Get-PCFixerRequiredPath {
 function Invoke-PCFixerAction {
     param([string]$Name, [switch]$FromMenu, [string]$SelectedSymptom = $Symptom, [switch]$DiagnoseStutter)
     if ($Json -and $Name -notin @('Profile','Hardware','Memory','Disk','Network','Startup',
-        'Performance','Gaming','GameBenchmark','DisplayRefresh','Targets','Frames','Compare','CleanupPreview','Status','Health','StorageHealth','FullAudit','ProcessTrace','Verify','QuickCheck','IncidentTimeline','Troubleshoot','Drivers','Battery','History')) {
+        'Performance','Gaming','GameBenchmark','DisplayRefresh','Targets','Frames','Compare','CleanupPreview','Status','Health','StorageHealth','FullAudit','ProcessTrace','Verify','AutoMaintenance','QuickCheck','IncidentTimeline','Troubleshoot','Drivers','Battery','History')) {
         throw 'Bu işlem için JSON çıktı desteklenmiyor.'
     }
     switch ($Name) {
         'Help' { Show-PCFixerHelp }
         'AutoMaintenance' {
-            $report = Invoke-PCFixerAutomaticMaintenance -EventDays $EventDays -ProbeGateway:$ProbeGateway -PowerTrialManifest $Manifest -TryDisplayRefresh:$ApplyDisplayRefresh
-            Write-PCFixerAutomaticReport $report
-            Add-PCFixerReportTrend $report
-            Save-PCFixerMaintenanceOutputs -Report $report -ReportPath $ReportPath -NoPdf:$NoPdf
+            if ($Json -and ($Manifest -or $ApplyDisplayRefresh)) {
+                throw 'Etkileşimli güç planı ve ekran denemeleri için -Json olmadan çalıştırın.'
+            }
+            $maintenanceArgs = @{
+                EventDays = $EventDays; ProbeGateway = $ProbeGateway
+                PowerTrialManifest = $Manifest; TryDisplayRefresh = $ApplyDisplayRefresh
+            }
+            if ($Json) {
+                $report = Invoke-PCFixerAutomaticMaintenance @maintenanceArgs 3> $null 6> $null
+                Add-PCFixerReportTrend $report -Quiet 6> $null
+                Save-PCFixerMaintenanceOutputs -Report $report -ReportPath $ReportPath -NoPdf:$NoPdf 6> $null
+                $export = Get-PCFixerMaintenanceReportData -Report $report
+                ConvertTo-Json -InputObject $export -Depth 8
+            }
+            else {
+                $report = Invoke-PCFixerAutomaticMaintenance @maintenanceArgs
+                Write-PCFixerAutomaticReport $report
+                Add-PCFixerReportTrend $report
+                Save-PCFixerMaintenanceOutputs -Report $report -ReportPath $ReportPath -NoPdf:$NoPdf
+            }
             if ($report.Failed) { exit 1 }
         }
         'QuickCheck' { Write-PCFixerQuickCheck (Get-PCFixerQuickCheck -Days $EventDays) -Json:$Json }
@@ -406,7 +423,10 @@ function Show-PCFixerDetailMenu {
 
 function Test-PCFixerMaintenanceStopKey {
     while ([Console]::KeyAvailable) {
-        if ([Console]::ReadKey($true).KeyChar -eq '0') { return $true }
+        if ([Console]::ReadKey($true).KeyChar -eq '0') {
+            Write-Host 'Durdurma isteği alındı. Devam eden işlem güvenli biçimde tamamlanınca bakım duracak.' -ForegroundColor Yellow
+            return $true
+        }
     }
     return $false
 }

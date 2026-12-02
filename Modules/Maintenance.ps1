@@ -153,7 +153,7 @@ function Invoke-PCFixerSystemCheck {
         $stage = $stages[$index]
         if ($QuietProgress) { Write-Host $stage.Name -ForegroundColor Cyan }
         else { Write-PCFixerProgress -Percent ([int](100 * $index / $stages.Count)) -Stage $stage.Name }
-        Invoke-PCFixerNative -Tool $stage.Tool -Arguments $stage.Flags -Stage $stage.Name
+        Invoke-PCFixerNative -Tool $stage.Tool -Arguments $stage.Flags -Stage $stage.Name -OnPoll $StopRequested
     }
     if (-not $QuietProgress) {
         Write-PCFixerProgress -Percent 100 -Stage 'Tarama adımları tamamlandı. Sonuçlar komut çıktısında.'
@@ -227,7 +227,7 @@ function Get-PCFixerNativeCheckResult {
 }
 
 function Invoke-PCFixerNative {
-    param([string]$Tool, [string]$Arguments, [string]$Stage)
+    param([string]$Tool, [string]$Arguments, [string]$Stage, [scriptblock]$OnPoll)
     $path = Join-Path ([Environment]::SystemDirectory) $Tool
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $path
@@ -246,8 +246,11 @@ function Invoke-PCFixerNative {
         $readers = @($process.StandardOutput, $process.StandardError)
         $pending = @($readers[0].ReadLineAsync(), $readers[1].ReadLineAsync())
         while ($pending[0] -or $pending[1]) {
-            $index = if (-not $pending[0]) { 1 } elseif (-not $pending[1]) { 0 }
-                else { [Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]$pending) }
+            if ($OnPoll -and (& $OnPoll)) { $OnPoll = $null }
+            $active = [Threading.Tasks.Task[]]@($pending | Where-Object { $null -ne $_ })
+            $ready = [Threading.Tasks.Task]::WaitAny($active, $(if ($OnPoll) { 100 } else { -1 }))
+            if ($ready -lt 0) { continue }
+            $index = [Array]::IndexOf($pending, $active[$ready])
             $line = $pending[$index].GetAwaiter().GetResult()
             if ($null -eq $line) { $pending[$index] = $null; continue }
             $pending[$index] = $readers[$index].ReadLineAsync()
@@ -258,6 +261,9 @@ function Invoke-PCFixerNative {
                 if ($recent.Count -eq 32) { $null = $recent.Dequeue() }
                 $recent.Enqueue($line)
             }
+        }
+        while ($OnPoll -and -not $process.WaitForExit(100)) {
+            if (& $OnPoll) { $OnPoll = $null }
         }
         $process.WaitForExit()
         $exitCode = $process.ExitCode
