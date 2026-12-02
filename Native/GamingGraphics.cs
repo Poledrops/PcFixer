@@ -8,6 +8,7 @@ namespace PCFixer
     {
         private const int DxgiNotFound = unchecked((int)0x887a0002);
         private static readonly Guid Factory1 = new Guid("770aae78-f26f-4dba-a829-253c83d1b387");
+        private static readonly Guid Factory5 = new Guid("7632e1f5-ee65-4dca-87fd-84cd75f8838d");
         private static readonly Guid Output2 = new Guid("595e39d1-2724-4663-99b1-da969de28364");
         private static readonly Guid Device12 = new Guid("189819f1-1db6-4b57-be54-1821339b85f7");
 
@@ -38,6 +39,24 @@ namespace PCFixer
         [UnmanagedFunctionPointer(CallingConvention.StdCall)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private delegate bool SupportsOverlays(IntPtr output);
+
+        public static bool? ProbeTearingSupport()
+        {
+            IntPtr factory;
+            Guid iid = Factory5;
+            if (CreateDXGIFactory1(ref iid, out factory) < 0)
+                return null;
+            try
+            {
+                // IDXGIFactory5::CheckFeatureSupport, DXGI_FEATURE_PRESENT_ALLOW_TEARING.
+                var check = (CheckFeatureSupport)Method(factory, 28, typeof(CheckFeatureSupport));
+                uint enabled;
+                if (check(factory, 0, out enabled, sizeof(uint)) < 0)
+                    return null;
+                return enabled != 0;
+            }
+            finally { Marshal.Release(factory); }
+        }
 
         public sealed class Direct3DResult
         {

@@ -1,7 +1,7 @@
 #requires -Version 5.1
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
-foreach ($module in @('Performance','Interface','Gaming','PowerTrial')) {
+foreach ($module in @('Assessment','Performance','Interface','Gaming','PowerTrial')) {
     . (Join-Path $PSScriptRoot ("..\Modules\{0}.ps1" -f $module))
 }
 
@@ -37,7 +37,65 @@ try {
     Assert-GamingTest ($frame.PresentModes[0].Count -eq 1001 -and $frame.InputLatency.PcInputToDisplaySubmission.MedianMs -eq 10) 'Presentation mode and instrumented latency must retain their source.'
     $sample = [pscustomobject]@{ StartQpc = $frame.FirstPresentQpc; EndQpc = $frame.LongFrames[0].Qpc }
     $linked = @(Get-PCFixerLongFrameContext $frame @($sample))
-    Assert-GamingTest ($linked[0].NearbySample -eq $sample -and $linked[0].OffsetSeconds -gt 6) 'Slow frame must join the corresponding QPC sample.'
+    Assert-GamingTest ($linked[0].NearbySample -eq $sample -and $linked[0].SampleRelation -eq 'OverlapsFrame' -and
+        $linked[0].OffsetSeconds -gt 6) 'Slow frame must join the corresponding QPC sample.'
+    $priorSample = [pscustomobject]@{ StartQpc = $sample.StartQpc; EndQpc = $sample.EndQpc - [long]($ticks / 10) }
+    $linked = @(Get-PCFixerLongFrameContext $frame @($priorSample))
+    Assert-GamingTest ($linked[0].SampleRelation -eq 'PrecedesFrame') 'Nearby prior counters must not be labeled as overlapping a frame.'
+
+    & {
+        $target = Get-Process -Id $PID
+        $fakeExecutable = Join-Path $directory 'PresentMon-Test.exe'
+        $automaticCsv = Join-Path $directory 'automatic.csv'
+        $state = @{ First = 0L; Temporary = ''; Fail = $false }
+        function Get-PCFixerCompatibility { [pscustomobject]@{ IsAdministrator = $false; BuildNumber = 26300 } }
+        function Get-PCFixerGamingThermal { [pscustomobject]@{ NvidiaGpu = @() } }
+        function Get-PCFixerPowerAssessment { [pscustomobject]@{ PowerLineStatus = 'Online' } }
+        function Get-PCFixerGamingEvents { param($Since,$Until) }
+        function Get-PCFixerGamingSummary { param($Samples) }
+        function Get-PCFixerGameResourceSignals { param($Samples) }
+        function Start-PCFixerFrameCapture {
+            param($Executable,$Path,$TargetId,$Seconds,$DelaySeconds)
+            $state.Temporary = $Path
+            $state.First = [Diagnostics.Stopwatch]::GetTimestamp()
+            $step = [long]($ticks / 1000)
+            $rows = @('Application,ProcessID,SwapChainAddress,TimeInQPC,MsBetweenPresents') + @(0..2 | ForEach-Object {
+                '{0}.exe,{1},0x1,{2},{3}' -f $target.ProcessName,$TargetId,($state.First + $_ * $step),$(if ($_ -eq 0) { 0 } else { 1 })
+            })
+            [IO.File]::WriteAllLines($Path, [string[]]$rows)
+            $child = [pscustomobject]@{ HasExited = $true; ExitCode = [int]$state.Fail }
+            $child | Add-Member ScriptMethod WaitForExit { $true }
+            $child | Add-Member ScriptMethod Dispose { }
+            $task = [Threading.Tasks.TaskCompletionSource[string]]::new()
+            $task.SetResult('')
+            [pscustomobject]@{ Process = $child; Output = $task.Task; Errors = $task.Task }
+        }
+        function Get-PCFixerSystemPerformance {
+            param([switch]$Gaming,$TargetProcessId,$DurationSeconds,$Progress,$StopRequested)
+            Assert-GamingTest ($null -ne $StopRequested -and (& $StopRequested)) 'Sampling must stop when the recording child finishes.'
+            $now = [datetime]::UtcNow
+            $sample = [pscustomobject]@{ StartQpc = $state.First; EndQpc = $state.First }
+            Start-Sleep -Milliseconds 10
+            [pscustomobject]@{ StartedUtc = $now; FinishedUtc = [datetime]::UtcNow; Samples = @($sample,$sample); UnavailableCounters = @() }
+        }
+        try {
+            [IO.File]::WriteAllText($fakeExecutable, '')
+            $result = Invoke-PCFixerGamingBenchmark -TargetId $PID -FramePath $automaticCsv -PresentMonPath $fakeExecutable -Seconds 5
+            Assert-GamingTest ($result.CaptureMode -eq 'PCFixerPresentMon' -and $result.Frame.FrameIntervals -eq 2 -and
+                [IO.File]::Exists($automaticCsv) -and -not [IO.File]::Exists($state.Temporary)) 'Successful automatic recording must publish only the completed CSV.'
+            [IO.File]::Delete($automaticCsv)
+            $state.Fail = $true
+            $failed = $false
+            try { $null = Invoke-PCFixerGamingBenchmark -TargetId $PID -FramePath $automaticCsv -PresentMonPath $fakeExecutable -Seconds 5 }
+            catch { $failed = $_.Exception.Message -match 'PresentMon CSV' }
+            Assert-GamingTest ($failed -and -not [IO.File]::Exists($automaticCsv) -and -not [IO.File]::Exists($state.Temporary)) 'Failed recording must clean up its temporary file.'
+        }
+        finally {
+            $target.Dispose()
+            [IO.File]::Delete($fakeExecutable)
+            [IO.File]::Delete($automaticCsv)
+        }
+    }
 
     $metrics = @('CpuPercent','GpuBusiestEnginePercent','AvailableRamMiB','DiskBytesPerSecond')
     $balanced = '381b4222-f694-41f0-9685-ff5bb260df2e'
@@ -133,6 +191,11 @@ try {
     $comparison = [pscustomobject]@{ EvidencePassed = $true; EvidenceReason = '' }
     Add-PCFixerGamingTelemetryComparison $comparison $matching @($report)
     Assert-GamingTest (-not $comparison.EvidencePassed -and $comparison.Telemetry.ThermalAfter -eq 'LimitObserved') 'Reported thermal throttling must reject the candidate.'
+    $report.ThermalDuring[0].Gpu[0].HardwareThermalLimit = $false
+    $report | Add-Member -NotePropertyName StabilityEvents -NotePropertyValue @([pscustomobject]@{ Signal = 'DisplayDriverReset'; Count = 1 })
+    $comparison = [pscustomobject]@{ EvidencePassed = $true; EvidenceReason = '' }
+    Add-PCFixerGamingTelemetryComparison $comparison $matching @($report)
+    Assert-GamingTest (-not $comparison.EvidencePassed -and $comparison.Telemetry.DisplayDriverResetObserved) 'An in-window display driver reset must reject the candidate.'
     $comparison = [pscustomobject]@{ EvidencePassed = $true; EvidenceReason = '' }
     $report.Summary[0].Samples = 1
     Add-PCFixerGamingTelemetryComparison $comparison $matching @($report)

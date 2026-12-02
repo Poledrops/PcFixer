@@ -111,9 +111,10 @@ function Show-PCFixerComparison {
         Write-Host ("GPU sıcaklık kısıtlaması | Önce {0} | Sonra {1}" -f $Comparison.Telemetry.ThermalBefore, $Comparison.Telemetry.ThermalAfter)
         $Comparison.Telemetry.ExternalMeasurements | Format-Table -AutoSize | Out-Host
     }
-    foreach ($item in $Comparison.InputLatency.PSObject.Properties) {
+    $Comparison.Pacing | Format-Table -AutoSize | Out-Host
+    foreach ($item in (@($Comparison.InputLatency.PSObject.Properties) + @($Comparison.RenderLatency.PSObject.Properties))) {
         if ($null -eq $item.Value) { continue }
-        Write-Host ("Giriş gecikmesi | {0}" -f $item.Name) -ForegroundColor Cyan
+        Write-Host ("Gecikme | {0}" -f $item.Name) -ForegroundColor Cyan
         $item.Value | Format-List * | Out-Host
     }
     $color = if ($Comparison.EvidencePassed) { 'Green' } else { 'Yellow' }
