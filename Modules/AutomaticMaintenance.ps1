@@ -21,7 +21,8 @@ function Invoke-PCFixerAutomaticMaintenance {
         [ValidateRange(1,30)][int]$EventDays = 7,
         [switch]$ProbeGateway,
         [scriptblock]$StopRequested,
-        [string]$PowerTrialManifest
+        [string]$PowerTrialManifest,
+        [switch]$TryDisplayRefresh
     )
 
     $compatibility = Get-PCFixerCompatibility
@@ -91,6 +92,28 @@ function Invoke-PCFixerAutomaticMaintenance {
             $reliability = if ($state.Health -and $state.Health.PSObject.Properties['Reliability']) { $state.Health.Reliability }
             $state.Gaming = Get-PCFixerGamingAudit -Compatibility $compatibility -Profile $state.Profile -Performance $state.Performance -EventDays $EventDays -Reliability $reliability
             @{ Status = 'Tamamlandı'; Detail = 'Grafik, güç, sıcaklık, hata ve oyun kaynakları incelendi. FPS için oyun kaydı gerekir.' }
+        }}
+        @{ Name = 'Ekran yenileme hızı'; Run = {
+            if (-not $state.Gaming -or -not $state.Gaming.PSObject.Properties['DisplayRefresh']) {
+                return @{ Status = 'Atlandı'; Detail = 'Ekran tanısı kullanılamıyor.' }
+            }
+            $primaryScreen = $state.Gaming.DisplayRefresh | Where-Object Primary | Select-Object -First 1
+            if (-not $primaryScreen) { return @{ Status = 'Atlandı'; Detail = 'Birincil ekran modu okunamadı.' } }
+            if ($primaryScreen.State -ne 'UpgradeAvailable') {
+                return @{ Status = 'Tamamlandı'; Detail = ('Etkin {0:N2} Hz | {1}' -f $primaryScreen.ActiveHz,$primaryScreen.State) }
+            }
+            if (-not $TryDisplayRefresh) {
+                return @{ Status = 'Önizleme'; Detail = ('Etkin {0:N2} Hz | {1} Hz sınandı. Ekran denemesi için -ApplyDisplayRefresh kullanın.' -f $primaryScreen.ActiveHz,$primaryScreen.MaxTestedHz) }
+            }
+            $displayTrial = Invoke-PCFixerDisplayRefresh -OnStop { $state.Cancelled = $true }
+            if ($displayTrial.State -eq 'Kept') { $state.Gaming.DisplayRefresh = @(Get-PCFixerDisplayRefresh) }
+            $status = switch ($displayTrial.State) {
+                'Kept' { 'Tamamlandı' }
+                'RolledBack' { 'Geri alındı' }
+                'Cancelled' { 'Durduruldu' }
+                default { 'Atlandı' }
+            }
+            @{ Status = $status; Detail = $displayTrial.Detail }
         }}
         @{ Name = 'Windows bütünlüğü'; Admin = $true; Run = {
             Invoke-PCFixerAutomaticScan -Check Integrity -StopRequested $shouldStop
@@ -177,6 +200,7 @@ function Invoke-PCFixerAutomaticMaintenance {
                 return @{ Status = 'Atlandı'; Detail = 'Güç denemesi için yönetici oturumu ve tamamlanmış bütünlük denetimleri gerekir.' }
             }
             $trial = Invoke-PCFixerPowerTrial -Manifest $PowerTrialManifest -OnStop { $state.Cancelled = $true }
+            if ($state.Cancelled) { return }
             if (-not $trial) { return @{ Status = 'Atlandı'; Detail = 'Güç denemesi başlatılmadı.' } }
             @{ Status = 'Tamamlandı'; Detail = ('Doğrulanan güç planı işlemi {0}' -f $trial.Id) }
         }}

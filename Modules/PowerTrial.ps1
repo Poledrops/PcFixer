@@ -50,8 +50,25 @@ function Test-PCFixerPowerTrialTimeline {
     return $true
 }
 
+function Test-PCFixerPowerTrialQpcWindow {
+    param([object[]]$Frames, [long]$StartedQpc, [long]$AcceptedQpc)
+    if ($Frames.Count -ne 3 -or $AcceptedQpc -le $StartedQpc) { return $false }
+    $previousEnd = $StartedQpc
+    foreach ($frame in ($Frames | Sort-Object FirstPresentQpc)) {
+        if ($frame.TimestampColumn -ne 'TimeInQPC' -or $frame.FirstPresentQpc -lt $previousEnd -or
+            $frame.LastPresentQpc -le $frame.FirstPresentQpc -or $frame.LastPresentQpc -gt $AcceptedQpc) {
+            return $false
+        }
+        $previousEnd = $frame.LastPresentQpc
+    }
+    return $true
+}
+
 function Read-PCFixerVerifiedTrialCaptures {
-    param([string[]]$Paths, [hashtable]$Selector, [datetime]$StartedAt, [datetime]$AcceptedAt, [double]$AcceptedSeconds)
+    param(
+        [string[]]$Paths, [string[]]$TelemetryPaths, [hashtable]$Selector, [string]$WindowsBuild, [string]$RequiredPowerPlan,
+        [datetime]$StartedAt, [datetime]$AcceptedAt, [double]$AcceptedSeconds, [long]$StartedQpc, [long]$AcceptedQpc
+    )
     $lockedFiles = [Collections.Generic.List[object]]::new()
     $hash = [Security.Cryptography.SHA256]::Create()
     try {
@@ -61,22 +78,27 @@ function Read-PCFixerVerifiedTrialCaptures {
             $lockedFiles.Add([pscustomobject]@{ Path = $local; Stream = $stream })
             if ($stream.Length -gt 32MB) { throw 'Güç denemesinde her yeni CSV en fazla 32 MiB olabilir.' }
         }
-        $results = @(foreach ($file in $lockedFiles) {
+        $results = @(for ($index = 0; $index -lt $lockedFiles.Count; $index++) {
+            $file = $lockedFiles[$index]
             $info = [IO.FileInfo]::new($file.Path)
-            $measurement = Measure-PCFixerFrameCsv -Path $file.Path @Selector
+            $run = Measure-PCFixerComparisonRun -Path $file.Path -Selector $Selector -TelemetryPath $TelemetryPaths[$index] `
+                -WindowsBuild $WindowsBuild -RequiredPowerPlan $RequiredPowerPlan -NotBefore $StartedAt -NotAfter $AcceptedAt
             $sourceHash = [BitConverter]::ToString($hash.ComputeHash($file.Stream)).Replace('-', '')
-            if ($sourceHash -cne $measurement.FileSha256) { throw 'CSV içeriği doğrulama sırasında değişti.' }
+            if ($sourceHash -cne $run.Frame.FileSha256) { throw 'CSV içeriği doğrulama sırasında değişti.' }
             [pscustomobject]@{
                 CreatedUtc = $info.CreationTimeUtc
                 LastWriteUtc = $info.LastWriteTimeUtc
-                DurationSeconds = $measurement.MeasuredSeconds
-                Measurement = $measurement
+                DurationSeconds = $run.Frame.MeasuredSeconds
+                Run = $run
             }
         })
         if (-not (Test-PCFixerPowerTrialTimeline -Runs $results -StartedAt $StartedAt -AcceptedAt $AcceptedAt -AcceptedSeconds $AcceptedSeconds)) {
             throw 'Kayıtların ölçüm süresi ve dosya zamanları ardışık deneme koşullarını doğrulamıyor.'
         }
-        $results | ForEach-Object { $_.Measurement }
+        if (-not (Test-PCFixerPowerTrialQpcWindow -Frames @($results.Run.Frame) -StartedQpc $StartedQpc -AcceptedQpc $AcceptedQpc)) {
+            throw 'Sonraki kare kayıtları çakışıyor veya etkin güç denemesinin dışına çıkıyor.'
+        }
+        $results.Run
     }
     finally {
         foreach ($file in $lockedFiles) { $file.Stream.Dispose() }
@@ -135,14 +157,18 @@ function Invoke-PCFixerPowerTrial {
     if ($options.ContainsKey('AfterSwapChain')) { $afterSelector.SwapChain = $options.AfterSwapChain }
 
     Write-PCFixerProgress 5 'Başlangıç kayıtlarının kare zaman çizgisi ve süreleri denetleniyor.'
-    $baseline = @(foreach ($path in $options.BeforePath) { Measure-PCFixerFrameCsv -Path $path @beforeSelector })
+    $step = Get-PCFixerPowerTrialPlan
+    $baselineRuns = @(for ($index = 0; $index -lt $options.BeforePath.Count; $index++) {
+        Measure-PCFixerComparisonRun -Path $options.BeforePath[$index] -Selector $beforeSelector -TelemetryPath $options.BeforeTelemetryPath[$index] `
+            -WindowsBuild $windowsBuild -RequiredPowerPlan $step.Before
+    })
+    $baseline = @($baselineRuns.Frame)
     if (@($baseline.IntervalSha256 | Select-Object -Unique).Count -ne 3 -or
         @($baseline | Where-Object {
             -not $_.TimestampValidated -or $_.FrameIntervals -lt 1000 -or
             [Math]::Abs($_.MeasuredSeconds - $seconds) -gt 0.05 * $seconds
         }).Count -gt 0) { throw 'Başlangıç kayıtları deneme kanıt eşiğini karşılamıyor.' }
-    $step = Get-PCFixerPowerTrialPlan
-    $baselineTelemetry = @(Read-PCFixerGamingTelemetry $options.BeforeTelemetryPath $baseline $windowsBuild -RequiredPowerPlan $step.Before)
+    $baselineTelemetry = @($baselineRuns.Telemetry)
     if ((Get-PCFixerBenchmarkThermalState $baselineTelemetry) -eq 'LimitObserved') {
         throw 'Başlangıç kayıtlarında GPU sıcaklık kısıtlaması görüldü.'
     }
@@ -156,7 +182,7 @@ function Invoke-PCFixerPowerTrial {
 
     Write-Host 'Risk: Dengeli plan enerji tüketimini artırabilir. Süre dolarsa Güç Tasarrufu geri yüklenir.' -ForegroundColor Yellow
     Write-Host 'Aynı oyun, rota, çözünürlük ve ayarları kullanın. Oyunu ve kayıt aracını ayrı bir normal oturumda çalıştırın.'
-    if (-not (Read-PCFixerConfirmation 'Geri yükleme noktası oluşturup süreli denemeyi başlatmak ister misiniz?')) { return }
+    if (-not (Read-PCFixerConfirmation 'Geri yükleme noktası oluşturup süreli denemeyi başlatmak ister misiniz?' -OnStop $OnStop)) { return }
 
     $verify = {
             $startedAt = [DateTime]::UtcNow
@@ -183,13 +209,15 @@ function Invoke-PCFixerPowerTrial {
                 Write-Host 'Kayıt ve sayaç dosyaları tamamlandığında Enter.'
             }
             if ($ready.Count -ne 3 -or $readyReports.Count -ne 3 -or $acceptedSeconds -ge $limit) { return $false }
-            $post = @(Read-PCFixerVerifiedTrialCaptures -Paths $ready -Selector $afterSelector -StartedAt $startedAt -AcceptedAt $acceptedAt -AcceptedSeconds $acceptedSeconds)
-            if (@($post | Where-Object { $_.TimestampColumn -ne 'TimeInQPC' -or $_.FirstPresentQpc -lt $startedQpc -or $_.LastPresentQpc -gt $acceptedQpc }).Count) {
-                throw 'Sonraki kare zaman damgaları etkin güç denemesinin dışına çıkıyor.'
+            $candidate = @{
+                Paths = $ready; TelemetryPaths = $readyReports; Selector = $afterSelector
+                WindowsBuild = $windowsBuild; RequiredPowerPlan = $step.After
+                StartedAt = $startedAt; AcceptedAt = $acceptedAt; AcceptedSeconds = $acceptedSeconds
+                StartedQpc = $startedQpc; AcceptedQpc = $acceptedQpc
             }
-            $candidateTelemetry = @(Read-PCFixerGamingTelemetry $options.AfterTelemetryPath $post $windowsBuild -NotBefore $startedAt -RequiredPowerPlan $step.After)
-            $comparison = Compare-PCFixerFrameMeasurements -Before $baseline -After $post -BeforeContext $options.BeforeContext -AfterContext $options.AfterContext
-            Add-PCFixerGamingTelemetryComparison $comparison $baselineTelemetry $candidateTelemetry
+            $post = @(Read-PCFixerVerifiedTrialCaptures @candidate)
+            $comparison = Compare-PCFixerFrameMeasurements -Before $baseline -After @($post.Frame) -BeforeContext $options.BeforeContext -AfterContext $options.AfterContext
+            Add-PCFixerGamingTelemetryComparison $comparison $baselineTelemetry @($post.Telemetry)
             Show-PCFixerComparison $comparison
             if ($ComparisonPath) { Export-PCFixerGamingJson -Report $comparison -Path $ComparisonPath }
             if (-not $comparison.EvidencePassed -or $timer.Elapsed.TotalSeconds -ge $limit -or

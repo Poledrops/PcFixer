@@ -455,6 +455,14 @@ tr { break-inside: avoid; } tbody tr:nth-child(even) td { background: var(--soft
 
     $gaming = Get-PCFixerProp $context 'Gaming'
     if ($gaming) {
+        $screens = @(Get-PCFixerList $gaming 'DisplayRefresh')
+        if ($screens.Count) {
+            [void]$html.Append('<h3>Ekran yenileme hızı</h3>')
+            $screenRows = @($screens | ForEach-Object {
+                , @($_.Monitor, ('{0}x{1}' -f $_.Width,$_.Height), ('{0:N2}' -f $_.ActiveHz), $_.MaxTestedHz, $_.State)
+            })
+            [void]$html.Append((ConvertTo-PCFixerPdfTable -Headers @('Monitör', 'Çözünürlük', 'Etkin Hz', 'Sınanan en yüksek Hz', 'Durum') -Rows $screenRows))
+        }
         [void]$html.Append('<h3>Oyun ve sistem sayaçları</h3>')
         $gamingRows = @(Get-PCFixerList $gaming 'Summary' | Where-Object Samples -gt 0 |
             ForEach-Object { , @($_.Metric, $_.Samples, $_.Average, $_.Maximum) })

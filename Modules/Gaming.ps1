@@ -244,6 +244,7 @@ function Get-PCFixerGamingAudit {
     if (-not $Reliability) { $Reliability = Get-PCFixerReliabilityAudit -Days $EventDays }
     [pscustomobject]@{
         Graphics = Get-PCFixerGamingGraphics -IsAdministrator $Compatibility.IsAdministrator -WindowsBuild $Compatibility.BuildNumber
+        DisplayRefresh = @(Get-PCFixerDisplayRefresh)
         GameModePreference = Get-PCFixerGamingPreference -Hive CurrentUser -SubKey 'Software\Microsoft\GameBar' -Name 'AutoGameModeEnabled'
         Power = $Profile.Hardware.Power
         PageFile = [pscustomobject]@{ AutomaticallyManaged = $Profile.Hardware.AutomaticPageFile; SourceAvailable = $pageFiles.Available; UsageMiB = $pageFiles.Items }
@@ -274,12 +275,13 @@ function Write-PCFixerGamingAudit {
     $Gaming.OtherCpuProcesses | Format-Table Name,ProcessId,CpuMachinePercent -AutoSize | Out-Host
     Write-Host 'En fazla G/Ç yapan işlemler' -ForegroundColor Cyan
     $Gaming.OtherIoProcesses | Format-Table Name,ProcessId,IoBytesPerSecond -AutoSize | Out-Host
-    Write-PCFixerReport ($Gaming | Select-Object -ExcludeProperty Summary,OtherCpuProcesses,OtherIoProcesses -Property *)
+    Write-PCFixerReport ($Gaming | Select-Object -ExcludeProperty Summary,OtherCpuProcesses,OtherIoProcesses,DisplayRefresh -Property *)
     Write-PCFixerReport $Gaming.Graphics.Direct3DDefaultAdapter
     Write-PCFixerReport $Gaming.Graphics.Vulkan
     Write-PCFixerReport @($Gaming.Graphics.DxgiOverlayOutputs)
     Write-PCFixerReport @($Gaming.Graphics.HagsAdapters)
     Write-PCFixerReport @($Gaming.Thermal.NvidiaGpu)
+    if ($Gaming.PSObject.Properties['DisplayRefresh']) { Write-PCFixerDisplayScreens $Gaming.DisplayRefresh }
     Write-Host 'FPS ve oyuna özgü gecikme için GameBenchmark kullanın. DPC/ISR sayaçları CPU zamanını gösterir.'
 }
 
@@ -445,37 +447,40 @@ function Export-PCFixerGamingJson {
 }
 
 function Read-PCFixerGamingTelemetry {
-    param([string[]]$Paths, [object[]]$Frames, [string]$WindowsBuild, [datetime]$NotBefore = [datetime]::MinValue, [string]$RequiredPowerPlan)
-    if (-not $Paths -or $Paths.Count -ne $Frames.Count) { throw 'Her kare CSV dosyası için sırası eşleşen bir GameBenchmark JSON raporu gerekir.' }
-    for ($index = 0; $index -lt $Paths.Count; $index++) {
-        $local = Resolve-PCFixerLocalDataFile -Path $Paths[$index] -Extension '.json'
-        $info = [IO.FileInfo]::new($local)
-        if ($info.CreationTimeUtc -lt $NotBefore) { throw 'Sonraki sayaç raporu etkin deneme sırasında oluşturulmalıdır.' }
-        $report = Read-PCFixerLocalJson -Path $local -MaximumBytes 4MB
-        $frame = $Frames[$index]
-        if ($report.Schema -cne 'PCFixer.GameBenchmark.1' -or [string]$report.WindowsBuild -cne $WindowsBuild -or
-            $report.SampleCount -isnot [int] -or $report.SampleCount -lt 2 -or $report.SampleCount -gt 300 -or
-            $frame.TimestampColumn -ne 'TimeInQPC' -or
-            $report.Frame.FileSha256 -cne $frame.FileSha256 -or $report.Frame.IntervalSha256 -cne $frame.IntervalSha256 -or
-            $report.Frame.ProcessId -ne $frame.ProcessId -or $report.Frame.SwapChain -ne $frame.SwapChain -or
-            $report.Frame.FirstPresentQpc -ne $frame.FirstPresentQpc -or $report.Frame.LastPresentQpc -ne $frame.LastPresentQpc) {
-            throw 'GameBenchmark raporu, kare dosyası veya Windows derlemesiyle eşleşmiyor.'
-        }
-        if ($RequiredPowerPlan -and ($report.StartPower.ActiveSchemeId -ne $RequiredPowerPlan -or $report.EndPower.ActiveSchemeId -ne $RequiredPowerPlan -or
-            $report.StartPower.PowerLineStatus -ne 'Online' -or $report.EndPower.PowerLineStatus -ne 'Online')) {
-            throw 'GameBenchmark kaydının başında ve sonunda beklenen güç planı ve priz gücü doğrulanamadı.'
-        }
-        $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-        foreach ($row in $report.Summary) {
-            if ($row.Metric -isnot [string] -or -not $seen.Add($row.Metric) -or $row.Samples -isnot [int] -or
-                $row.Samples -lt 0 -or $row.Samples -gt $report.SampleCount -or
-                ($row.Samples -gt 0 -and ($row.Average -isnot [ValueType] -or $row.Average -is [bool] -or
-                    [double]::IsNaN($row.Average) -or [double]::IsInfinity($row.Average) -or $row.Average -lt 0))) {
-                throw 'GameBenchmark sayaç raporunda geçersiz ölçüm bulundu.'
-            }
-        }
-        $report
+    param(
+        [string]$Path, [string]$WindowsBuild, [string]$RequiredPowerPlan,
+        [datetime]$NotBefore = [datetime]::MinValue, [datetime]$NotAfter = [datetime]::MaxValue
+    )
+    $local = Resolve-PCFixerLocalDataFile -Path $Path -Extension '.json'
+    $info = [IO.FileInfo]::new($local)
+    if ($info.CreationTimeUtc -lt $NotBefore -or $info.LastWriteTimeUtc -gt $NotAfter) {
+        throw 'Sonraki sayaç raporu etkin deneme sırasında ve kabulden önce yazılmış olmalıdır.'
     }
+    $report = Read-PCFixerLocalJson -Path $local -MaximumBytes 4MB
+    $target = $report.Frame
+    if ($report.Schema -cne 'PCFixer.GameBenchmark.1' -or [string]$report.WindowsBuild -cne $WindowsBuild -or
+        $report.SampleCount -isnot [int] -or $report.SampleCount -lt 2 -or $report.SampleCount -gt 300 -or
+        $target.Application -isnot [string] -or [string]::IsNullOrWhiteSpace($target.Application) -or
+        $target.Application.Length -gt 260 -or $target.Application -match '[\p{Cc}\p{Cf}]' -or
+        $target.ProcessId -isnot [int] -or $target.ProcessId -lt 1 -or $target.SwapChain -isnot [string] -or
+        $target.FileSha256 -cnotmatch '\A[0-9A-F]{64}\z' -or $target.IntervalSha256 -cnotmatch '\A[0-9A-F]{64}\z') {
+        throw 'GameBenchmark raporu geçersiz veya bildirimin Windows derlemesiyle eşleşmiyor.'
+    }
+    $target.SwapChain = ConvertTo-PCFixerSwapChain $target.SwapChain
+    if ($RequiredPowerPlan -and ($report.StartPower.ActiveSchemeId -ne $RequiredPowerPlan -or $report.EndPower.ActiveSchemeId -ne $RequiredPowerPlan -or
+        $report.StartPower.PowerLineStatus -ne 'Online' -or $report.EndPower.PowerLineStatus -ne 'Online')) {
+        throw 'GameBenchmark kaydının başında ve sonunda beklenen güç planı ve priz gücü doğrulanamadı.'
+    }
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($row in $report.Summary) {
+        if ($row.Metric -isnot [string] -or -not $seen.Add($row.Metric) -or $row.Samples -isnot [int] -or
+            $row.Samples -lt 0 -or $row.Samples -gt $report.SampleCount -or
+            ($row.Samples -gt 0 -and ($row.Average -isnot [ValueType] -or $row.Average -is [bool] -or
+                [double]::IsNaN($row.Average) -or [double]::IsInfinity($row.Average) -or $row.Average -lt 0))) {
+            throw 'GameBenchmark sayaç raporunda geçersiz ölçüm bulundu.'
+        }
+    }
+    $report
 }
 
 function Get-PCFixerBenchmarkThermalState {

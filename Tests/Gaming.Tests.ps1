@@ -1,7 +1,7 @@
 #requires -Version 5.1
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
-foreach ($module in @('Performance','Interface','Gaming')) {
+foreach ($module in @('Performance','Interface','Gaming','PowerTrial')) {
     . (Join-Path $PSScriptRoot ("..\Modules\{0}.ps1" -f $module))
 }
 
@@ -16,6 +16,9 @@ $csv = Join-Path $directory 'frames.csv'
 $reportPath = Join-Path $directory 'telemetry.json'
 $wpaPath = Join-Path $directory 'wpa.csv'
 $measurementsPath = Join-Path $directory 'external.json'
+$manifestPath = Join-Path $directory 'comparison.json'
+$afterPaths = @(1..2 | ForEach-Object { Join-Path $directory "after-$_.csv" })
+$afterTelemetryPaths = @(1..2 | ForEach-Object { Join-Path $directory "after-$_.json" })
 try {
     $culture = [Globalization.CultureInfo]::InvariantCulture
     $ticks = [Diagnostics.Stopwatch]::Frequency
@@ -26,8 +29,9 @@ try {
         $clock += [long]($duration * $ticks / 1000.0)
         'game.exe,64,0xab,{0},{1},Composed: Flip,10' -f $clock.ToString($culture), $duration
     })
+    $lines += 'game.exe,64,0xf0,500000000,0,Composed: Flip,0'
     [IO.File]::WriteAllLines($csv, [string[]]$lines)
-    $frame = Measure-PCFixerFrameCsv -Path $csv -Format PresentMon
+    $frame = Measure-PCFixerFrameCsv -Path $csv -Format PresentMon -SwapChain '0xab'
     Assert-GamingTest ($frame.FrameIntervals -eq 1000 -and $frame.TimestampValidated -and $frame.TimestampColumn -eq 'TimeInQPC') 'PresentMon QPC timeline must validate.'
     Assert-GamingTest ($frame.PointOnePercentLowFps -eq 25 -and $frame.P999FrameTimeMs -eq 10 -and $frame.LongFrames[0].FrameTimeMs -eq 40) 'Tail metrics must use distinct definitions.'
     Assert-GamingTest ($frame.PresentModes[0].Count -eq 1001 -and $frame.InputLatency.PcInputToDisplaySubmission.MedianMs -eq 10) 'Presentation mode and instrumented latency must retain their source.'
@@ -45,22 +49,82 @@ try {
         ThermalDuring = @([pscustomobject]@{ Gpu = @([pscustomobject]@{ SoftwareThermalLimit = $false; HardwareThermalLimit = $false }) })
     }
     Export-PCFixerGamingJson $report $reportPath
-    $matching = @(Read-PCFixerGamingTelemetry @($reportPath) @($frame) '26300' -RequiredPowerPlan $balanced)
+    $selector = @{ Format = 'PresentMon'; Metric = 'Presented'; Application = 'game.exe' }
+    $fixture = @{ Path = $csv; Selector = $selector; TelemetryPath = $reportPath }
+    $matchedRun = Measure-PCFixerComparisonRun @fixture -WindowsBuild '26300' -RequiredPowerPlan $balanced
+    $matching = @($matchedRun.Telemetry)
     Assert-GamingTest ($matching.Count -eq 1 -and $matching[0].Frame.FileSha256 -eq $frame.FileSha256) 'Matching telemetry must load.'
+    Assert-GamingTest ($matchedRun.Frame.ProcessId -eq 64 -and $matchedRun.Frame.SwapChain -eq '0xab' -and -not $selector.ContainsKey('ProcessId')) 'Telemetry must select the exact target without mutating the group selector.'
     $previous = [IO.File]::ReadAllText($reportPath)
     $refused = $false
     try { Export-PCFixerGamingJson $report $reportPath } catch { $refused = $true }
     Assert-GamingTest ($refused -and [IO.File]::ReadAllText($reportPath) -ceq $previous) 'Telemetry export must never overwrite a report.'
     $refused = $false
-    try { Read-PCFixerGamingTelemetry @($reportPath) @($frame) '19045' } catch { $refused = $true }
+    try { $null = Measure-PCFixerComparisonRun @fixture -WindowsBuild '19045' } catch { $refused = $true }
     Assert-GamingTest $refused 'Mismatched Windows build must be refused.'
     $refused = $false
-    try { Read-PCFixerGamingTelemetry @($reportPath) @($frame) '26300' -RequiredPowerPlan 'a1841308-3541-4fab-bc81-f71556f20b4a' } catch { $refused = $true }
+    try { $null = Measure-PCFixerComparisonRun @fixture -WindowsBuild '26300' -RequiredPowerPlan 'a1841308-3541-4fab-bc81-f71556f20b4a' } catch { $refused = $true }
     Assert-GamingTest $refused 'Mismatched active power plan must be refused.'
+    $selector.SwapChain = '0xf0'
     $refused = $false
-    $frame.FileSha256 = 'mismatch'
-    try { Read-PCFixerGamingTelemetry @($reportPath) @($frame) '26300' } catch { $refused = $true }
+    try { $null = Measure-PCFixerComparisonRun @fixture -WindowsBuild '26300' } catch { $refused = $_.Exception.Message -match 'GameBenchmark raporuyla' }
+    Assert-GamingTest $refused 'Explicit options must not silently override the telemetry target.'
+    $selector.Remove('SwapChain')
+    $refused = $false
+    try { $null = Measure-PCFixerComparisonRun @fixture -WindowsBuild '26300' -NotAfter ([datetime]::UtcNow.AddMinutes(-1)) } catch { $refused = $true }
+    Assert-GamingTest $refused 'Telemetry written after acceptance must be refused.'
+    [IO.File]::AppendAllText($csv, [Environment]::NewLine)
+    $refused = $false
+    try { $null = Measure-PCFixerComparisonRun @fixture -WindowsBuild '26300' } catch { $refused = $_.Exception.Message -match 'GameBenchmark raporu' }
     Assert-GamingTest $refused 'Mismatched frame file must be refused.'
+    [IO.File]::WriteAllLines($csv, [string[]]$lines)
+    for ($index = 0; $index -lt $afterPaths.Count; $index++) {
+        $targetId = 80 + $index
+        $targetSwapChain = '0x' + (48 + $index).ToString('x')
+        $interval = 8 + $index
+        $baseQpc = [long]((40 + 10 * $index) * $ticks)
+        $candidateLines = @($lines[0], ('game.exe,{0},{1},{2},0,Composed: Flip,0' -f $targetId,$targetSwapChain,$baseQpc))
+        $candidateLines += @(1..2 | ForEach-Object {
+            $timestamp = $baseQpc + [long]($_ * $interval * $ticks / 1000.0)
+            'game.exe,{0},{1},{2},{3},Composed: Flip,0' -f $targetId,$targetSwapChain,$timestamp,$interval
+        })
+        $candidateLines += ('game.exe,{0},0xf0,{1},0,Composed: Flip,0' -f $targetId,$baseQpc)
+        [IO.File]::WriteAllLines($afterPaths[$index], [string[]]$candidateLines)
+        $candidateReport = $report.PSObject.Copy()
+        $candidateReport.Frame = Measure-PCFixerFrameCsv -Path $afterPaths[$index] -Format PresentMon -SwapChain $targetSwapChain
+        Export-PCFixerGamingJson $candidateReport $afterTelemetryPaths[$index]
+    }
+    $context = @{
+        Scenario = 'Test'; GraphicsSettings = 'Test'; Hardware = 'Test'; Driver = 'Test'
+        WindowsBuild = '26300'; GameVersion = 'Test'; CaptureTool = 'Test'; BenchmarkDurationSeconds = 30
+    }
+    $document = @{
+        Application = 'game.exe'; Format = 'PresentMon'
+        BeforePath = @($csv); AfterPath = $afterPaths; BeforeTelemetryPath = @($reportPath); AfterTelemetryPath = $afterTelemetryPaths
+        BeforeContext = $context; AfterContext = $context
+    }
+    [IO.File]::WriteAllText($manifestPath, (ConvertTo-Json -InputObject $document -Depth 4))
+    $launcher = Join-Path $PSScriptRoot '..\pcfixer.cmd'
+    $json = @(& $launcher -Action Compare -Manifest $manifestPath -Json)
+    if ($LASTEXITCODE -ne 0) { throw 'Compare through pcfixer.cmd failed.' }
+    $group = ($json -join [Environment]::NewLine) | ConvertFrom-Json
+    Assert-GamingTest ($group.BeforeRuns[0].ProcessId -eq 64 -and $group.AfterRuns[0].ProcessId -eq 80 -and
+        $group.AfterRuns[1].ProcessId -eq 81 -and $group.AfterRuns[1].SwapChain -eq '0x31' -and
+        $group.Telemetry.Metrics.Count -eq 4 -and -not $group.EvidencePassed) 'Compare must pair each file with its own PID, swap chain and measurements.'
+    $trial = @{
+        Paths = @($csv) + $afterPaths; TelemetryPaths = @($reportPath) + $afterTelemetryPaths
+        Selector = $selector; WindowsBuild = '26300'; RequiredPowerPlan = $balanced
+        StartedAt = [datetime]::UtcNow.AddMinutes(-2); AcceptedAt = [datetime]::UtcNow
+        AcceptedSeconds = 120; StartedQpc = [long](10 * $ticks); AcceptedQpc = [long](60 * $ticks)
+    }
+    $verifiedRuns = @(Read-PCFixerVerifiedTrialCaptures @trial)
+    Assert-GamingTest (($verifiedRuns.Frame.ProcessId -join ',') -eq '64,80,81') 'The locked power-trial reader must preserve manifest pairing.'
+    $document.AfterTelemetryPath = @($afterTelemetryPaths[0])
+    [IO.File]::WriteAllText($manifestPath, (ConvertTo-Json -InputObject $document -Depth 4))
+    $options = Get-PCFixerComparisonOptions -Manifest $manifestPath
+    $refused = $false
+    try { $null = Compare-PCFixerFrameCsv @options } catch { $refused = $_.Exception.Message -match 'GameBenchmark JSON' }
+    Assert-GamingTest $refused 'Compare must reject an incomplete set of telemetry reports.'
 
     $comparison = [pscustomobject]@{ EvidencePassed = $true; EvidenceReason = '' }
     Add-PCFixerGamingTelemetryComparison $comparison $matching $matching
@@ -82,12 +146,18 @@ try {
     $candidateExternal = @(Read-PCFixerGameMeasurements $measurementsPath)
     $external = @(Compare-PCFixerGameExternalMeasurements @([pscustomobject]@{ExternalMeasurements = $baselineExternal}) @([pscustomobject]@{ExternalMeasurements = $candidateExternal}))
     Assert-GamingTest ($external[0].BeforeMedianMs -eq 950 -and $external[0].Regression) 'Level load regressions must be measured from matching source samples.'
+    function Read-Host { '0' }
+    $stop = @{ Requested = $false }
+    $approval = Read-PCFixerConfirmation -Prompt 'Start trial?' -OnStop { $stop.Requested = $true }
+    Assert-GamingTest (-not $approval -and $stop.Requested) 'Zero at the power confirmation prompt must request a safe stop.'
 }
 finally {
     [IO.File]::Delete($csv)
     [IO.File]::Delete($reportPath)
     [IO.File]::Delete($wpaPath)
     [IO.File]::Delete($measurementsPath)
+    [IO.File]::Delete($manifestPath)
+    foreach ($artifact in $afterPaths + $afterTelemetryPaths) { [IO.File]::Delete($artifact) }
     [IO.Directory]::Delete($directory, $false)
 }
 

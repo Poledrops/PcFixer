@@ -22,6 +22,7 @@
                 '10' = @('Güç planı dene', 'PowerTrial', $true)
                 '27' = @('Oyun tanısı', 'Gaming')
                 '28' = @('Oyun benchmarkı', 'GameBenchmark')
+                '29' = @('Ekran yenileme', 'DisplayRefresh')
             }
         }
         [pscustomobject]@{

@@ -122,8 +122,10 @@ function Show-PCFixerComparison {
 }
 
 function Read-PCFixerConfirmation {
-    param([string]$Prompt)
-    (Read-Host "$Prompt Onaylamak için UYGULA yazın") -ceq 'UYGULA'
+    param([string]$Prompt, [scriptblock]$OnStop)
+    $answer = Read-Host "$Prompt Onaylamak için UYGULA yazın"
+    if ($answer -eq '0' -and $OnStop) { $null = & $OnStop }
+    $answer -ceq 'UYGULA'
 }
 
 function Assert-PCFixerWritableSession {
