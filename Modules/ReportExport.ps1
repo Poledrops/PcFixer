@@ -46,6 +46,9 @@ function ConvertTo-PCFixerMaintenanceHtml {
             ConvertTo-PCFixerHtmlTable 'Oyun ve sistem sayaçları' $Export.GamingMetrics
             ConvertTo-PCFixerHtmlTable 'Oyun kararlılığı olayları' $Export.GamingEvents
         }
+        if ($Export.PSObject.Properties['DisplayRefresh']) {
+            ConvertTo-PCFixerHtmlTable 'Ekran yenileme hızı' $Export.DisplayRefresh
+        }
     ) -join "`n"
     $meta = '{0} · {1} · {2}' -f $Export.GeneratedUtc, $Export.Windows, $status
 @"
@@ -106,6 +109,9 @@ function Export-PCFixerMaintenanceReport {
     if ($Report.PSObject.Properties['Context'] -and $Report.Context.PSObject.Properties['Gaming'] -and $Report.Context.Gaming) {
         $export | Add-Member -NotePropertyName GamingMetrics -NotePropertyValue $Report.Context.Gaming.Summary
         $export | Add-Member -NotePropertyName GamingEvents -NotePropertyValue $Report.Context.Gaming.Events
+        if ($Report.Context.Gaming.PSObject.Properties['DisplayRefresh']) {
+            $export | Add-Member -NotePropertyName DisplayRefresh -NotePropertyValue @($Report.Context.Gaming.DisplayRefresh)
+        }
     }
     $text = if ($extension -eq '.json') { ConvertTo-Json -InputObject $export -Depth 8 }
             else { ConvertTo-PCFixerMaintenanceHtml $export }

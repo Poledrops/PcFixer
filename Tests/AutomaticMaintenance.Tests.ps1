@@ -14,6 +14,8 @@ $script:restartAtApply = 'NotReported'
 $script:cancelAfterProfile = $false
 $script:cancelDuringIntegrity = $false
 $script:diskExitCode = 0
+$script:displayState = 'AtHighestTestedRate'
+$script:cancelDisplay = $false
 $script:events = [Collections.Generic.List[string]]::new()
 
 function Write-PCFixerProgress { param($Percent, $Stage) }
@@ -56,7 +58,20 @@ function Get-PCFixerSystemPerformance {
 }
 function Get-PCFixerGamingAudit {
     param($Compatibility, $Profile, $Performance, $EventDays)
-    [pscustomobject]@{ Summary = @(); Events = @() }
+    [pscustomobject]@{ Summary = @(); Events = @(); DisplayRefresh = @(Get-PCFixerDisplayRefresh) }
+}
+function Get-PCFixerDisplayRefresh {
+    [pscustomobject]@{ Primary = $true; State = $script:displayState; ActiveHz = 60; MaxTestedHz = 120 }
+}
+function Invoke-PCFixerDisplayRefresh {
+    param([scriptblock]$OnStop)
+    $script:events.Add('DisplayTrial')
+    if ($script:cancelDisplay) {
+        $null = & $OnStop
+        return [pscustomobject]@{ State = 'RolledBack'; Detail = 'Restored' }
+    }
+    $script:displayState = 'AtHighestTestedRate'
+    [pscustomobject]@{ State = 'Kept'; Detail = 'Saved' }
 }
 function Invoke-PCFixerSystemCheck {
     param([string]$Check, [string]$DriveLetter, [scriptblock]$StopRequested, [switch]$QuietProgress)
@@ -116,5 +131,18 @@ $script:events.Clear()
 $script:cancelDuringIntegrity = $true
 $cancelledDuringScan = Invoke-PCFixerAutomaticMaintenance -StopRequested { $script:events -contains 'Integrity:' }
 Assert-MaintenanceTest ($cancelledDuringScan.Cancelled -and $script:events -notcontains 'ComponentStore:' -and $script:events -notcontains 'Apply') 'Cancellation during a native stage must stop later work.'
+
+$script:adminSession = $false
+$script:displayState = 'UpgradeAvailable'
+$script:events.Clear()
+$null = Invoke-PCFixerAutomaticMaintenance
+Assert-MaintenanceTest ($script:events -notcontains 'DisplayTrial') 'Unattended maintenance must only report an eligible refresh rate.'
+$appliedDisplay = Invoke-PCFixerAutomaticMaintenance -TryDisplayRefresh
+Assert-MaintenanceTest ($script:events -contains 'DisplayTrial' -and $appliedDisplay.Context.Gaming.DisplayRefresh[0].State -eq 'AtHighestTestedRate') 'The interactive entry must run the display trial and refresh its report.'
+$script:displayState = 'UpgradeAvailable'
+$script:cancelDisplay = $true
+$script:events.Clear()
+$stoppedDisplay = Invoke-PCFixerAutomaticMaintenance -TryDisplayRefresh
+Assert-MaintenanceTest ($stoppedDisplay.Cancelled -and $script:events -notcontains 'Preview') 'Zero during the refresh-rate trial must stop later maintenance after recovery.'
 
 Write-Host 'Automatic maintenance tests passed (permissions, safe sequence, write preflight, disk failures and cancellation).'

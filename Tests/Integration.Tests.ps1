@@ -37,8 +37,8 @@ try {
     Assert-PCFixerIntegration ($LASTEXITCODE -eq 0 -and ($help -join ' ') -match 'PCFixer') 'CMD launcher Help failed.'
     $groups = @(Get-PCFixerMenuGroups)
     $keys = @(foreach ($group in $groups) { $group.Items.Keys })
-    $expectedKeys = @(1..28 | ForEach-Object { [string]$_ })
-    Assert-PCFixerIntegration (@($keys | Sort-Object -Unique).Count -eq 28 -and @(Compare-Object $expectedKeys $keys).Count -eq 0) 'The dashboard must offer every numeric action exactly once.'
+    $expectedKeys = @(1..29 | ForEach-Object { [string]$_ })
+    Assert-PCFixerIntegration (@($keys | Sort-Object -Unique).Count -eq 29 -and @(Compare-Object $expectedKeys $keys).Count -eq 0) 'The dashboard must offer every numeric action exactly once.'
     $fixtureWindows = [pscustomobject]@{ WindowsFamily = 'Windows 11'; BuildNumber = 26300; IsAdministrator = $false }
     foreach ($width in @(32, 60, 79, 110)) {
         $line = [Text.StringBuilder]::new()
@@ -60,6 +60,8 @@ try {
     Assert-PCFixerIntegration $validRuntime 'Profile failed to report a supported Windows PowerShell 5.1 runtime.'
     $preview = Invoke-PCFixerTestJson -Arguments @('-Action','CleanupPreview')
     Assert-PCFixerIntegration ($preview.PSObject.Properties.Name -contains 'Count') 'Cleanup preview returned an invalid JSON document.'
+    $display = Invoke-PCFixerTestJson -Arguments @('-Action','DisplayRefresh')
+    Assert-PCFixerIntegration ($display.PSObject.Properties.Name -contains 'Screens') 'Display refresh must be available through the CMD launcher.'
 
     $header = 'Application,ProcessID,SwapChainAddress,PresentedFrameTimeMs'
     [IO.File]::WriteAllLines($beforePath, [string[]]@($header, 'test.exe,20,0xb,10', 'test.exe,20,0xb,10', 'test.exe,20,0xb,10'))

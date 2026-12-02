@@ -11,6 +11,7 @@ rem Yonetici olarak yeniden baslatma. Atlamak icin: set PCFIXER_NO_ELEVATE=1
 rem Verify standart oturum ister, bu yuzden yukseltilmez.
 if "%PCFIXER_NO_ELEVATE%"=="1" goto run
 if /i "%~1"=="-Action" if /i "%~2"=="Gaming" goto run
+if /i "%~1"=="-Action" if /i "%~2"=="DisplayRefresh" goto run
 if /i "%~1"=="-Action" if /i "%~2"=="GameBenchmark" goto run
 if /i "%~1"=="-Action" if /i "%~2"=="Compare" goto run
 echo %* | findstr /i /r /c:"-Action[ :=]*Verify" >nul && goto run

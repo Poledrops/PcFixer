@@ -59,4 +59,13 @@ Assert-TraceTest (-not (Test-PCFixerPowerTrialTimeline $captures $start $start.A
 $captures[2].LastWriteUtc = $captures[1].LastWriteUtc.AddSeconds(5)
 Assert-TraceTest (-not (Test-PCFixerPowerTrialTimeline $captures $start $start.AddSeconds(96) 96)) 'Overlapping capture endings must not pass.'
 
+$windows = @(2,0,1 | ForEach-Object {
+    [pscustomobject]@{ TimestampColumn = 'TimeInQPC'; FirstPresentQpc = 100 + 40 * $_; LastPresentQpc = 130 + 40 * $_ }
+})
+Assert-TraceTest (Test-PCFixerPowerTrialQpcWindow $windows 100 210) 'Manifest order may differ from chronological order.'
+Assert-TraceTest (-not (Test-PCFixerPowerTrialQpcWindow $windows 101 210)) 'Frames recorded before the change must be refused.'
+Assert-TraceTest (-not (Test-PCFixerPowerTrialQpcWindow $windows 100 209)) 'Frames recorded after acceptance must be refused.'
+$windows[2].FirstPresentQpc = 129
+Assert-TraceTest (-not (Test-PCFixerPowerTrialQpcWindow $windows 100 210)) 'Different files cannot count twice when their present windows overlap.'
+
 Write-Host 'Process and power evidence timing tests passed.'

@@ -647,6 +647,34 @@ function Compare-PCFixerFrameMeasurements {
     }
 }
 
+function Measure-PCFixerComparisonRun {
+    param(
+        [string]$Path, [hashtable]$Selector, [string]$TelemetryPath, [string]$WindowsBuild, [string]$RequiredPowerPlan,
+        [datetime]$NotBefore = [datetime]::MinValue, [datetime]$NotAfter = [datetime]::MaxValue
+    )
+    $telemetry = $null
+    if ($TelemetryPath) {
+        $telemetry = Read-PCFixerGamingTelemetry -Path $TelemetryPath -WindowsBuild $WindowsBuild -RequiredPowerPlan $RequiredPowerPlan -NotBefore $NotBefore -NotAfter $NotAfter
+        $target = $telemetry.Frame
+        if (($Selector['Application'] -and $Selector.Application -ne $target.Application) -or
+            ($Selector['ProcessId'] -and $Selector.ProcessId -ne $target.ProcessId) -or
+            ($Selector['SwapChain'] -and (ConvertTo-PCFixerSwapChain $Selector.SwapChain) -ne $target.SwapChain)) {
+            throw 'Bildirimin uygulama, işlem kimliği veya görüntü zinciri filtresi GameBenchmark raporuyla çakışıyor.'
+        }
+        $Selector = $Selector.Clone()
+        $Selector.Application = $target.Application
+        $Selector.ProcessId = $target.ProcessId
+        $Selector.SwapChain = $target.SwapChain
+    }
+    $frame = Measure-PCFixerFrameCsv -Path $Path @Selector
+    if ($telemetry -and ($frame.TimestampColumn -ne 'TimeInQPC' -or
+        $target.FileSha256 -cne $frame.FileSha256 -or $target.IntervalSha256 -cne $frame.IntervalSha256 -or
+        $target.FirstPresentQpc -ne $frame.FirstPresentQpc -or $target.LastPresentQpc -ne $frame.LastPresentQpc)) {
+        throw 'GameBenchmark raporu seçilen kare dosyasıyla eşleşmiyor.'
+    }
+    [pscustomobject]@{ Frame = $frame; Telemetry = $telemetry }
+}
+
 function Compare-PCFixerFrameCsv {
     [CmdletBinding()]
     param(
@@ -672,13 +700,23 @@ function Compare-PCFixerFrameCsv {
     if ($BeforeSwapChain) { $beforeSelector.SwapChain = $BeforeSwapChain }
     if ($AfterProcessId) { $afterSelector.ProcessId = $AfterProcessId }
     if ($AfterSwapChain) { $afterSelector.SwapChain = $AfterSwapChain }
-    $beforeMeasurements = foreach ($path in $BeforePath) { Measure-PCFixerFrameCsv -Path $path @beforeSelector }
-    $afterMeasurements = foreach ($path in $AfterPath) { Measure-PCFixerFrameCsv -Path $path @afterSelector }
-    $comparison = Compare-PCFixerFrameMeasurements -Before @($beforeMeasurements) -After @($afterMeasurements) -BeforeContext $BeforeContext -AfterContext $AfterContext
-    if ($BeforeTelemetryPath -or $AfterTelemetryPath) {
-        $beforeTelemetry = @(Read-PCFixerGamingTelemetry $BeforeTelemetryPath $comparison.BeforeRuns $BeforeContext['WindowsBuild'])
-        $afterTelemetry = @(Read-PCFixerGamingTelemetry $AfterTelemetryPath $comparison.AfterRuns $AfterContext['WindowsBuild'])
-        Add-PCFixerGamingTelemetryComparison $comparison $beforeTelemetry $afterTelemetry
+    $useTelemetry = $PSBoundParameters.ContainsKey('BeforeTelemetryPath') -or $PSBoundParameters.ContainsKey('AfterTelemetryPath')
+    if ($useTelemetry -and (-not $BeforeTelemetryPath -or -not $AfterTelemetryPath -or
+        $BeforeTelemetryPath.Count -ne $BeforePath.Count -or $AfterTelemetryPath.Count -ne $AfterPath.Count -or
+        @($BeforeTelemetryPath + $AfterTelemetryPath | Where-Object { [string]::IsNullOrWhiteSpace($_) }).Count)) {
+        throw 'Her kare CSV dosyası için sırası eşleşen bir GameBenchmark JSON raporu gerekir.'
+    }
+    $beforeRuns = @(for ($index = 0; $index -lt $BeforePath.Count; $index++) {
+        $telemetryPath = if ($useTelemetry) { $BeforeTelemetryPath[$index] }
+        Measure-PCFixerComparisonRun -Path $BeforePath[$index] -Selector $beforeSelector -TelemetryPath $telemetryPath -WindowsBuild $BeforeContext['WindowsBuild']
+    })
+    $afterRuns = @(for ($index = 0; $index -lt $AfterPath.Count; $index++) {
+        $telemetryPath = if ($useTelemetry) { $AfterTelemetryPath[$index] }
+        Measure-PCFixerComparisonRun -Path $AfterPath[$index] -Selector $afterSelector -TelemetryPath $telemetryPath -WindowsBuild $AfterContext['WindowsBuild']
+    })
+    $comparison = Compare-PCFixerFrameMeasurements -Before @($beforeRuns.Frame) -After @($afterRuns.Frame) -BeforeContext $BeforeContext -AfterContext $AfterContext
+    if ($useTelemetry) {
+        Add-PCFixerGamingTelemetryComparison $comparison @($beforeRuns.Telemetry) @($afterRuns.Telemetry)
     }
     $comparison
 }

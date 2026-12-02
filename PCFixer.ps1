@@ -1,11 +1,12 @@
 ﻿[CmdletBinding()]
 param(
     [ValidateSet('Menu','Help','Profile','Hardware','Memory','Disk','Network','Startup','Performance',
-        'Targets','Frames','Compare','PowerTrial','Gaming','GameBenchmark','CleanupPreview','Cleanup','DiskCheck','DiskOptimization',
+        'Targets','Frames','Compare','PowerTrial','Gaming','GameBenchmark','DisplayRefresh','CleanupPreview','Cleanup','DiskCheck','DiskOptimization',
         'Integrity','ComponentStore','Status','Recover','Undo','Health','StorageHealth','FullAudit','ProcessTrace','Verify','AutoMaintenance','Drivers','Battery','History')]
     [string]$Action = 'Menu',
     [string]$ReportPath,
     [switch]$NoPdf,
+    [switch]$ApplyDisplayRefresh,
     [string]$Path,
     [string]$Manifest,
     [string]$DpcPath,
@@ -36,7 +37,7 @@ if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion -lt [v
 $windowsModules = Join-Path $PSHOME 'Modules'
 $machineModules = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'WindowsPowerShell\Modules'
 $env:PSModulePath = "$windowsModules;$machineModules"
-foreach ($module in @('Assessment','Health','StorageHealth','Performance','ProcessTrace','Gaming','Transactions','Interface','Maintenance','Drivers','Battery','ReportExport','PdfReport','History','AutomaticMaintenance','PowerTrial','Verification','Menu')) {
+foreach ($module in @('Assessment','Health','StorageHealth','Performance','ProcessTrace','DisplayRefresh','Gaming','Transactions','Interface','Maintenance','Drivers','Battery','ReportExport','PdfReport','History','AutomaticMaintenance','PowerTrial','Verification','Menu')) {
     . (Join-Path $PSScriptRoot ("Modules\{0}.ps1" -f $module))
 }
 
@@ -54,6 +55,8 @@ pcfixer.cmd -Action History -Json             Önceki bakım sonuçları (en ço
 pcfixer.cmd -Action Profile -Json             Donanım, RAM, disk, ağ ve başlangıç profili
 pcfixer.cmd -Action Performance -Json         Gerçek Windows sayaçları
 pcfixer.cmd -Action Gaming -Json              Oyun ayarları, grafik, sıcaklık, sürücü ve kaynak tanısı
+pcfixer.cmd -Action DisplayRefresh -Json     Mevcut çözünürlükte etkin ve Windows'un sınadığı en yüksek Hz
+pcfixer.cmd -Action DisplayRefresh -ApplyDisplayRefresh   15 saniyelik onaylı ekran modu denemesi
 pcfixer.cmd -Action GameBenchmark -ProcessId 1234 -DurationSeconds 45 -Path "oyun.csv" -ReportPath "oyun.json"
 pcfixer.cmd -Action ProcessTrace -ProcessId 1234 -DurationSeconds 30 -IncludeGpu -Json
 pcfixer.cmd -Action Verify -Json                 Standart CMD, testler ve canlı denetim
@@ -88,13 +91,13 @@ function Get-PCFixerRequiredPath {
 function Invoke-PCFixerAction {
     param([string]$Name, [switch]$FromMenu)
     if ($Json -and $Name -notin @('Profile','Hardware','Memory','Disk','Network','Startup',
-        'Performance','Gaming','GameBenchmark','Targets','Frames','Compare','CleanupPreview','Status','Health','StorageHealth','FullAudit','ProcessTrace','Verify','Drivers','Battery','History')) {
+        'Performance','Gaming','GameBenchmark','DisplayRefresh','Targets','Frames','Compare','CleanupPreview','Status','Health','StorageHealth','FullAudit','ProcessTrace','Verify','Drivers','Battery','History')) {
         throw 'Bu işlem için JSON çıktı desteklenmiyor.'
     }
     switch ($Name) {
         'Help' { Show-PCFixerHelp }
         'AutoMaintenance' {
-            $report = Invoke-PCFixerAutomaticMaintenance -EventDays $EventDays -ProbeGateway:$ProbeGateway -PowerTrialManifest $Manifest
+            $report = Invoke-PCFixerAutomaticMaintenance -EventDays $EventDays -ProbeGateway:$ProbeGateway -PowerTrialManifest $Manifest -TryDisplayRefresh:$ApplyDisplayRefresh
             Write-PCFixerAutomaticReport $report
             Add-PCFixerReportTrend $report
             Save-PCFixerMaintenanceOutputs -Report $report -ReportPath $ReportPath -NoPdf:$NoPdf
@@ -172,6 +175,13 @@ function Invoke-PCFixerAction {
                 Write-PCFixerProgress 100 'Oyun tanısı hazır.'
                 Write-PCFixerGamingAudit $gamingAudit
             }
+        }
+        'DisplayRefresh' {
+            if ($ApplyDisplayRefresh -and $Json) { throw 'Ekran modu denemesi CMD onayı gerektirir. JSON yalnızca tanıda kullanılabilir.' }
+            if ($ApplyDisplayRefresh -or $FromMenu) { Write-PCFixerReport (Invoke-PCFixerDisplayRefresh) }
+            $screens = @(Get-PCFixerDisplayRefresh)
+            if ($Json) { Write-PCFixerReport ([pscustomobject]@{ Screens = $screens }) -Json }
+            else { Write-PCFixerDisplayScreens $screens }
         }
         'GameBenchmark' {
             $targetId = $ProcessId
@@ -350,7 +360,11 @@ function Show-PCFixerMenu {
             '1' {
                 Write-Host 'Oyun tanısı ve bakım başladı. Güvenli durdurma için 0 tuşuna basabilirsiniz.' -ForegroundColor Cyan
                 try {
-                    $report = Invoke-PCFixerAutomaticMaintenance -EventDays $EventDays -ProbeGateway:$ProbeGateway -StopRequested ${function:Test-PCFixerMaintenanceStopKey} -PowerTrialManifest $Manifest
+                    $maintenanceArgs = @{
+                        EventDays = $EventDays; ProbeGateway = $ProbeGateway; PowerTrialManifest = $Manifest
+                        StopRequested = ${function:Test-PCFixerMaintenanceStopKey}; TryDisplayRefresh = $true
+                    }
+                    $report = Invoke-PCFixerAutomaticMaintenance @maintenanceArgs
                     Write-PCFixerAutomaticReport $report
                     Add-PCFixerReportTrend $report
                     Save-PCFixerMaintenanceOutputs -Report $report -ReportPath $ReportPath -NoPdf:$NoPdf

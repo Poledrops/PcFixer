@@ -31,13 +31,13 @@ Açılış ekranında:
 
 | Tuş | İşlev |
 | --- | --- |
-| **1** | Oyun tanısını, sistem bakımını ve uygun güvenli optimizasyonu başlatır |
+| **1** | Oyun tanısını, ekran yenileme denemesini ve sistem bakımını başlatır |
 | **0** | Güvenli çıkış |
 | **M** | Ayrıntılı menü (seçenek numarası + Enter). `*` yönetici gerektiren işlemleri işaretler. |
 
 Başlatıcı `RemoteSigned` politikasını yalnızca kendi PowerShell işleminde kullanır. Kurumsal yürütme politikaları önceliğini korur. Kuruluşunuz kod imzası gerektiriyorsa betikleri dağıtmadan önce imzalayın. [Windows PowerShell yürütme ilkeleri](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1)
 
-`pcfixer.cmd` standart oturumda açılırsa kendini **yönetici olarak yeniden başlatır** (UAC onayı ister, yeni pencere `cmd /k` ile açık kalır). `-Action Verify`, `-Action Gaming`, `-Action GameBenchmark` ve `-Action Compare` komutları standart oturumda çalışır. Yükseltmeyi atlamak için `set PCFIXER_NO_ELEVATE=1` kullanın. Onay verilmezse program başlamaz. Yükseltilen pencerenin çıkış kodu çağırana iletilmez.
+`pcfixer.cmd` standart oturumda açılırsa kendini **yönetici olarak yeniden başlatır** (UAC onayı ister, yeni pencere `cmd /k` ile açık kalır). `-Action Verify`, `-Action Gaming`, `-Action GameBenchmark`, `-Action Compare` ve `-Action DisplayRefresh` komutları standart oturumda çalışır. Yükseltmeyi atlamak için `set PCFIXER_NO_ELEVATE=1` kullanın. Onay verilmezse program başlamaz. Yükseltilen pencerenin çıkış kodu çağırana iletilmez.
 
 ## Otomatik bakım
 
@@ -55,14 +55,15 @@ Yönetici yükseltmesi atlandığında (`PCFIXER_NO_ELEVATE=1`) standart CMD'de 
 | 4 | İşlem kurtarma | Evet | Yarım kalan PCFixer işlemlerini geri alır. |
 | 5 | Performans sayaçları | Hayır | 5 örnek, 1 saniye aralıkla. |
 | 6 | Oyun ve grafik tanısı | Hayır | GPU, çekirdek yükü, DPC/ISR, arka plan süreçleri, grafik özellikleri ve kararlılık olayları. |
-| 7 | Windows bütünlüğü | Evet | DISM ve SFC taraması. |
-| 8 | Bileşen deposu | Evet | DISM bileşen deposu analizi. |
-| 9 | Disk denetimi | Evet | Uygun yerel birimlerde salt okunur CHKDSK. |
-| 10 | Disk optimizasyon analizi | Evet | Disk denetimini geçen birimlerde Windows analizi. |
-| 11 | Sürücü durumu | Hayır | Ekran, ağ, ses, Bluetooth ve depolama sürücülerinin sürüm, tarih ve imza durumu. |
-| 12 | Pil sağlığı | Hayır | Dizüstünde tasarım kapasitesine göre aşınma ve döngü sayısı. Pil yoksa `Atlandı`. Aşınma %30 ve üzerinde PDF'te uyarıdır. |
-| 13 | Geri alınabilir CBS temizliği | Kısmen | Standart CMD'de önizleme. Yönetici CMD'de kurtarma, bütünlük, bileşen deposu ve sistem diski denetimleri başarılıysa ve yeniden başlatma beklenmiyorsa uygulanır. |
-| 14 | Ölçüme dayalı güç planı denemesi | Evet | `-Manifest` ile ve başarılı ön denetimlerden sonra çalışır. |
+| 7 | Ekran yenileme hızı | Hayır | Mevcut çözünürlükte en yüksek sınanan hız. Menüden başlatılan bakımda uygun birincil ekran için 15 saniyelik deneme. |
+| 8 | Windows bütünlüğü | Evet | DISM ve SFC taraması. |
+| 9 | Bileşen deposu | Evet | DISM bileşen deposu analizi. |
+| 10 | Disk denetimi | Evet | Uygun yerel birimlerde salt okunur CHKDSK. |
+| 11 | Disk optimizasyon analizi | Evet | Disk denetimini geçen birimlerde Windows analizi. |
+| 12 | Sürücü durumu | Hayır | Ekran, ağ, ses, Bluetooth ve depolama sürücülerinin sürüm, tarih ve imza durumu. |
+| 13 | Pil sağlığı | Hayır | Dizüstünde tasarım kapasitesine göre aşınma ve döngü sayısı. Pil yoksa `Atlandı`. Aşınma %30 ve üzerinde PDF'te uyarıdır. |
+| 14 | Geri alınabilir CBS temizliği | Kısmen | Standart CMD'de önizleme. Yönetici CMD'de kurtarma, bütünlük, bileşen deposu ve sistem diski denetimleri başarılıysa ve yeniden başlatma beklenmiyorsa uygulanır. |
+| 15 | Ölçüme dayalı güç planı denemesi | Evet | `-Manifest` ile ve başarılı ön denetimlerden sonra çalışır. |
 
 Yönetici gerektiren adımlar, yükseltme atlanan standart oturumlarda `Atlandı` olarak raporlanır.
 
@@ -165,11 +166,24 @@ pcfixer.cmd -Action Compare -Manifest "ab.json" -Json
 
 [DirectX profilleme rehberi](https://learn.microsoft.com/en-us/windows/win32/direct2d/profiling-directx-applications) · [PresentMon CSV sütunları](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md)
 
+### Ekran yenileme hızı
+
+```cmd
+pcfixer.cmd -Action DisplayRefresh -Json
+pcfixer.cmd -Action DisplayRefresh -ApplyDisplayRefresh
+```
+
+İlk komut ekranların etkin yenileme hızını ve aynı çözünürlükte Windows'un sınayabildiği en yüksek hızı gösterir. İkinci komut veya ayrıntılı CMD menüsündeki **29** birincil ekranda uygun modu geçici dener. PCFixer, sürücünün bağlı monitörle uyumlu olarak sunduğu modları kullanır ve masaüstü çözünürlüğüyle etkin sinyal çözünürlüğünü kontrol eder. [Windows ekran modu sorgusu](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaysettingsexw) · [Windows ekran modu doğrulaması](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsexw)
+
+Görüntü düzgünse **K** ile kaydedin. **Esc**, **0**, CMD'nin kapanması veya 15 saniyelik sürenin dolması önceki modu geri yükler. Klonlanan ekranlarda, uzak oturumlarda ve etkin Dinamik Yenileme Hızı (DRR) yapılandırmasında işlem tanıyla sınırlıdır. Değişken Yenileme Hızı (VRR), G-SYNC ve FreeSync tercihleri korunur. Windows'un etkin modda bildirdiği VRR desteğini **Ayarlar → Sistem → Ekran → Gelişmiş ekran** bölümünde görebilirsiniz. [Microsoft ekran yenileme ve VRR rehberi](https://support.microsoft.com/en-gb/windows/hardware/display-graphics/change-the-refresh-rate-on-your-monitor-in-windows)
+
+Komutla başlatılan `AutoMaintenance` işlemi ekran tanısını varsayılan olarak önizler. Denemeyi açıkça başlatmak için `-ApplyDisplayRefresh` ekleyin.
+
 ### Aynı zaman çizelgesinde FPS ve kaynak ölçümü
 
 1. Oyunu açın ve Görev Yöneticisi'nden işlem kimliğini alın. Var olmayan bir CSV ve JSON yolu seçin.
 2. İlk CMD penceresinde PCFixer'ı başlatın. Sayaçların başladığı mesajını gördüğünüzde ikinci pencerede PresentMon kaydını başlatın ve oyun rotasını çalıştırın.
-3. CSV tamamlandıktan sonra PCFixer aynı süreç ve swap chain için kare zamanlarını yerel QPC ile Windows sayaçlarına eşler. Çoklu swap chain varsa `Targets` ile hedefi belirleyip sonraki ölçümde `-SwapChain` kullanın.
+3. CSV tamamlandıktan sonra PCFixer aynı süreç ve swap chain için kare zamanlarını yerel QPC ile Windows sayaçlarına eşler. Çoklu swap chain varsa `Targets` ile hedefi belirleyip sonraki ölçümde `-SwapChain` kullanın. A/B karşılaştırmada PCFixer, her CSV'nin hedefini eşleşen GameBenchmark JSON raporundan seçer. Oyun yeniden başlatıldığında değişen PID veya swap chain için bildirimi düzenlemek gerekmez.
 
 ```cmd
 pcfixer.cmd -Action GameBenchmark -ProcessId 1234 -DurationSeconds 45 -Path "C:\FPS\before-1.csv" -ReportPath "C:\FPS\before-1.json"
@@ -243,7 +257,7 @@ Desteklenen priz gücündeki masaüstü veya iş istasyonunda **Güç Tasarrufu 
 2. Sonraki kayıtların klasörlerini hazırlayın. Aday CSV ve JSON dosyaları deneme başladıktan sonra oluşturulmalıdır.
 3. Üç yeni oyun benchmarkını süreli pencerede sırayla alın. CSV ve JSON dosyalarının yazımı tamamlandığında Enter'a basın.
 
-CSV başına sınır 32 MiB'dir. PCFixer işlem günlüğüne özgün planı kaydeder, geri yükleme noktası oluşturur ve daha sonra planı değiştirir. Kare dosyası karmasını, QPC zaman penceresini, kayıt başlangıcı ve sonundaki güç planını ve CPU, GPU, RAM ile disk sayaçlarının eşleşmesini doğrular. Oyun, rota ve grafik ayarlarının eşleşmesi operatör beyanına dayanır. `-ReportPath "sonuc.json"` tamamlanan A/B değerlendirmesini ayrı bir rapora kaydeder.
+CSV başına sınır 32 MiB'dir. PCFixer işlem günlüğüne özgün planı kaydeder, geri yükleme noktası oluşturur ve daha sonra planı değiştirir. Kare dosyası karmasını, kayıt başlangıcı ve sonundaki güç planını ve CPU, GPU, RAM ile disk sayaçlarının eşleşmesini doğrular. Aday tekrarların QPC zaman aralıkları etkin deneme içinde kalmalı ve birbirine binmemelidir. Oyun, rota ve grafik ayarlarının eşleşmesi operatör beyanına dayanır. `-ReportPath "sonuc.json"` tamamlanan A/B değerlendirmesini ayrı bir rapora kaydeder.
 
 Ölçüm eşiği geçilirse **K** tuşu geçişi korur. **0** ve **Esc** ile iptal edilebilir. Zaman aşımı, priz gücü kaybı, ölçülen gerileme veya doğrulama hatası planı geri alır. Yönetici CMD'de `pcfixer.cmd -Action AutoMaintenance -Manifest "ab.json"` aynı denemeyi bakım sonuna ekler.
 
