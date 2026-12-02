@@ -50,6 +50,15 @@ try {
     Assert-HistoryTest (@($second | Where-Object { $_.Alan -eq 'C: boş alan' -and $_.Değişim -eq 'Azaldı' }).Count -eq 1) 'Free space drop must be reported.'
     Assert-HistoryTest (@($second | Where-Object Alan -eq 'Kullanılabilir bellek').Count -eq 1) 'Large memory change must be reported.'
 
+    $critical = [pscustomobject]@{ Verdict = 'crit'; Warnings = 0; Criticals = 1; Volumes = @(); AvailableMemoryPercent = $null }
+    $warning = [pscustomobject]@{ Verdict = 'warn'; Warnings = 1; Criticals = 0; Volumes = @(); AvailableMemoryPercent = $null }
+    $improved = @(Compare-PCFixerHistory -Previous $critical -Current $warning)
+    Assert-HistoryTest (($improved.Değişim -join ',') -eq 'İyileşti,İyileşti') 'A critical finding changing to a warning must improve both rows for legacy entries.'
+    $healthy = [pscustomobject]@{ Verdict = 'ok'; Warnings = 0; Criticals = 0; Volumes = @(); AvailableMemoryPercent = $null; MissingAreas = @() }
+    $partial = [pscustomobject]@{ Verdict = 'incomplete'; Warnings = 0; Criticals = 0; Volumes = @(); AvailableMemoryPercent = $null; MissingAreas = @('Defender') }
+    $differentScope = @(Compare-PCFixerHistory -Previous $healthy -Current $partial)
+    Assert-HistoryTest ($differentScope[0].Değişim -eq 'Kapsam değişti' -and $differentScope[1].Ayrıntı -match 'Defender') 'Coverage changes must be visible without reporting a health improvement or regression.'
+
     $cancelled = New-Report 50; $cancelled.Cancelled = $true
     Assert-HistoryTest (@(Save-PCFixerHistoryAndCompare -Report $cancelled -Path $path).Count -eq 0 -and @(Read-PCFixerHistory -Path $path).Count -eq 2) 'Cancelled runs must not be recorded.'
 

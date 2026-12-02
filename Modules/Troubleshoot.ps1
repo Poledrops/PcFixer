@@ -3,6 +3,7 @@
         '1' = @('Yavaş açılıyor', 'Startup')
         '2' = @('Disk doluyor', 'DiskSpace')
         '3' = @('Kendi kendine kapanıyor', 'UnexpectedShutdown')
+        '4' = @('Oyun takılıyor', 'GameStutter')
     }
     Write-Host 'Sorunumu bul' -ForegroundColor Cyan
     foreach ($option in $options.GetEnumerator()) { Write-Host ('{0}  {1}' -f $option.Key, $option.Value[0]) }
@@ -13,8 +14,59 @@
         Write-Host ''
         if ($key -eq '0') { return }
         if ($options.Contains($key)) { return $options[$key][1] }
-        Write-Host 'Geçersiz giriş. 1, 2, 3 veya 0 tuşunu kullanın.' -ForegroundColor Yellow
+        Write-Host 'Geçersiz giriş. 1, 2, 3, 4 veya 0 tuşunu kullanın.' -ForegroundColor Yellow
     }
+}
+
+function Read-PCFixerGameStutterProcess {
+    $current = [Diagnostics.Process]::GetCurrentProcess()
+    try { $sessionId = $current.SessionId }
+    finally { $current.Dispose() }
+    $games = @(foreach ($process in (Get-Process -ErrorAction SilentlyContinue)) {
+        try {
+            if ($process.Id -ne $PID -and $process.SessionId -eq $sessionId -and $process.MainWindowHandle -ne [IntPtr]::Zero) {
+                [pscustomobject]@{ Name = $process.ProcessName; ProcessId = $process.Id }
+            }
+        }
+        catch { }
+        finally { $process.Dispose() }
+    }) | Sort-Object Name,ProcessId
+    $games = @($games | Where-Object { $_ })
+    for ($index = 0; $index -lt $games.Count; $index++) {
+        Write-Host ('{0,2} | {1}.exe | PID {2}' -f ($index + 1), $games[$index].Name, $games[$index].ProcessId)
+    }
+    while ($true) {
+        $choice = ([string](Read-Host 'Oyun numarası | Listede yoksa PID 1234 | Geri dönmek için Enter')).Trim()
+        if (-not $choice) { return }
+        $number = 0
+        if ([int]::TryParse($choice, [ref]$number) -and $number -ge 1 -and $number -le $games.Count) { return $games[$number - 1].ProcessId }
+        if ($choice -match '\APID\s+([0-9]+)\z' -and [int]::TryParse($Matches[1], [ref]$number) -and $number -gt 0) { return $number }
+        Write-Host 'Listedeki bir numarayı veya PID ve işlem kimliğini girin.' -ForegroundColor Yellow
+    }
+}
+
+function Write-PCFixerGameStutterReport {
+    param($Benchmark, [string]$FramePath)
+
+    $stutter = $Benchmark.Stutter
+    Write-Host ('Oyun takılıyor | {0} | {1:N1} ortalama FPS | en uzun kare {2:N1} ms' -f $Benchmark.Frame.Application, $Benchmark.Frame.AverageFps, $Benchmark.Frame.LongestFrameTimeMs) -ForegroundColor Cyan
+    Write-Host ('Takılma eşiği {0:N1} ms | eşiği geçen {1} kare | öne çıkan karelerle çakışan {2} sayaç örneği' -f $stutter.ThresholdMs, $stutter.HitchCount, $stutter.LinkedSamples)
+    if ($stutter.LongFrames.Count) {
+        $relations = @{ OverlapsFrame = 'Çakışıyor'; PrecedesFrame = 'Öncesinde'; NoNearbySample = 'Yakın örnek yok' }
+        $stutter.LongFrames | ForEach-Object {
+            $sample = if ($null -ne $_.SampleEndSeconds) { $stutter.Timeline | Where-Object EndSeconds -eq $_.SampleEndSeconds | Select-Object -First 1 }
+            [pscustomobject]@{
+                Saniye = $_.OffsetSeconds; 'Kare ms' = $_.FrameTimeMs; 'Sayaç örneği' = $relations[$_.SampleRelation]
+                'CPU %' = $(if ($sample) { $sample.CpuPeakPercent }); 'GPU %' = $(if ($sample) { $sample.GameGpuPercent })
+                'Boş RAM MiB' = $(if ($sample) { $sample.AvailableRamMiB }); 'Disk kuyruğu' = $(if ($sample) { $sample.DiskQueueLength })
+            }
+        } | Format-Table -AutoSize | Out-Host
+    }
+    $stutter.Resources | Select-Object @{n='Kaynak';e={$_.Resource}}, @{n='Takılma ort.';e={$_.DuringHitch}}, @{n='Diğer örneklerin ort.';e={$_.OtherSamples}}, @{n='Gözlem';e={$_.State}} | Format-Table -Wrap -AutoSize | Out-Host
+    Write-Host 'Diğer örnekler karşılaştırma için kullanılır. Aynı ana denk gelen yük, takılmanın olası nedenini araştırmaya yardımcı olur.'
+    foreach ($finding in $stutter.Resources | Where-Object NextStep) { Write-Host $finding.NextStep }
+    Write-Host $stutter.NextStep
+    Write-Host ('Kare kaydı | {0}' -f $FramePath)
 }
 
 function Get-PCFixerRecentBootTimes {

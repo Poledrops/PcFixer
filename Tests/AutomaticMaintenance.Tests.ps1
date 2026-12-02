@@ -2,6 +2,7 @@
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot '..\Modules\AutomaticMaintenance.ps1')
+. (Join-Path $PSScriptRoot '..\Modules\Maintenance.ps1')
 
 function Assert-MaintenanceTest {
     param([bool]$Condition, [string]$Message)
@@ -14,6 +15,7 @@ $script:restartAtApply = 'NotReported'
 $script:cancelAfterProfile = $false
 $script:cancelDuringIntegrity = $false
 $script:diskExitCode = 0
+$script:sfcOutput = 'Windows Resource Protection did not find any integrity violations.'
 $script:displayState = 'AtHighestTestedRate'
 $script:cancelDisplay = $false
 $script:events = [Collections.Generic.List[string]]::new()
@@ -77,7 +79,15 @@ function Invoke-PCFixerSystemCheck {
     param([string]$Check, [string]$DriveLetter, [scriptblock]$StopRequested, [switch]$QuietProgress)
     $script:events.Add(('{0}:{1}' -f $Check, $DriveLetter))
     if ($Check -eq 'Integrity' -and $script:cancelDuringIntegrity) { $null = & $StopRequested; return }
-    [pscustomobject]@{ ExitCode = $(if ($Check -eq 'Disk') { $script:diskExitCode } else { 0 }) }
+    switch ($Check) {
+        'Integrity' {
+            Get-PCFixerNativeCheckResult dism.exe '/ScanHealth' 'DISM' 0 'No component store corruption detected.'
+            Get-PCFixerNativeCheckResult sfc.exe '/verifyonly' 'SFC' 0 $script:sfcOutput
+        }
+        'ComponentStore' { Get-PCFixerNativeCheckResult dism.exe '/AnalyzeComponentStore' 'DISM deposu' 0 'Component Store Cleanup Recommended : No' }
+        'Disk' { Get-PCFixerNativeCheckResult chkdsk.exe "${DriveLetter}:" 'CHKDSK' $script:diskExitCode }
+        'DiskOptimization' { Get-PCFixerNativeCheckResult defrag.exe "${DriveLetter}: /A" 'Defrag' 0 }
+    }
 }
 function Get-PCFixerCleanupPreview {
     $script:events.Add('Preview')
@@ -105,6 +115,20 @@ $script:events.Clear()
 $admin = Invoke-PCFixerAutomaticMaintenance
 $expectedOrder = 'Profile,Health,Recover,Integrity:,ComponentStore:,Disk:C,DiskOptimization:C,Preview,Preflight,Apply'
 Assert-MaintenanceTest (-not $admin.Failed -and (($script:events -join ',') -ceq $expectedOrder)) 'Administrator flow must check first, then apply once and avoid ineligible drives.'
+Assert-MaintenanceTest ($admin.NativeChecks.Count -eq 5 -and $admin.NativeChecks[3].Volume -eq 'C:' -and $admin.NativeChecks[3].State -eq 'Clear') 'Maintenance must retain every native result with the correct scope.'
+$repairable = Get-PCFixerNativeCheckResult dism.exe '/CheckHealth' 'DISM' 0 'The component store is repairable.'
+Assert-MaintenanceTest ($repairable.State -eq 'Finding' -and $repairable.NextStep) 'DISM may report corruption with a zero exit code.'
+$turkish = Get-PCFixerNativeCheckResult sfc.exe '/verifyonly' 'SFC' 0 'Windows Kaynak Koruması herhangi bir bütünlük ihlali bulmadı.'
+Assert-MaintenanceTest ($turkish.State -eq 'Clear') 'Turkish SFC output should be recognized.'
+$script:sfcOutput = 'Verification 100% complete.'
+$script:events.Clear()
+$unknownSfc = Invoke-PCFixerAutomaticMaintenance
+Assert-MaintenanceTest (-not $unknownSfc.Failed -and $unknownSfc.NativeChecks[1].State -eq 'Unknown' -and $script:events -notcontains 'Apply') 'An unrecognized SFC result must be recorded and must block cleanup.'
+$script:sfcOutput = 'Windows Resource Protection found integrity violations.'
+$script:events.Clear()
+$corruptSfc = Invoke-PCFixerAutomaticMaintenance
+Assert-MaintenanceTest ($corruptSfc.NativeChecks[1].State -eq 'Finding' -and $script:events -notcontains 'Apply') 'An SFC corruption finding must block cleanup.'
+$script:sfcOutput = 'Windows Resource Protection did not find any integrity violations.'
 
 foreach ($status in @('Required','Unknown')) {
     $script:events.Clear()
@@ -118,10 +142,14 @@ $script:events.Clear()
 $late = Invoke-PCFixerAutomaticMaintenance
 Assert-MaintenanceTest ($late.Failed -and $script:events -contains 'Preflight' -and $script:events -notcontains 'Apply') 'Update status must be rechecked at the protected write boundary.'
 $script:restartAtApply = 'NotReported'
-$script:diskExitCode = 1
+$script:diskExitCode = 3
 $script:events.Clear()
 $badDisk = Invoke-PCFixerAutomaticMaintenance
 Assert-MaintenanceTest ($badDisk.Failed -and $script:events -notcontains 'Preflight' -and $script:events -notcontains 'DiskOptimization:C') 'Failed disk checks must block maintenance on that volume.'
+$script:diskExitCode = 1
+$script:events.Clear()
+$diskFinding = Invoke-PCFixerAutomaticMaintenance
+Assert-MaintenanceTest (-not $diskFinding.Failed -and ($diskFinding.NativeChecks | Where-Object Tool -eq 'chkdsk.exe').State -eq 'Finding' -and $script:events -notcontains 'Apply' -and $script:events -notcontains 'DiskOptimization:C') 'A disk finding must be reported and block dependent actions.'
 $script:diskExitCode = 0
 
 $script:events.Clear()

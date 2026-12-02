@@ -28,7 +28,7 @@ param(
     [switch]$ProbeGateway,
     [switch]$Json,
     [string]$IncidentTime,
-    [ValidateSet('Startup','DiskSpace','UnexpectedShutdown')][string]$Symptom
+    [ValidateSet('Startup','DiskSpace','UnexpectedShutdown','GameStutter')][string]$Symptom
 )
 
 $ErrorActionPreference = 'Stop'
@@ -57,6 +57,7 @@ pcfixer.cmd -Action IncidentTimeline -IncidentTime "2026-12-01 20:15"   Yerel sa
 pcfixer.cmd -Action Troubleshoot -Symptom DiskSpace -DriveLetter C   Disk alanı ve klasör büyümesi
 pcfixer.cmd -Action Troubleshoot -Symptom Startup   Açılış tanısı
 pcfixer.cmd -Action Troubleshoot -Symptom UnexpectedShutdown   Beklenmedik kapanma tanısı
+pcfixer.cmd -Action Troubleshoot -Symptom GameStutter  Oyun seçerek takılma ölçümü
                                               Bakım sonunda PDF raporu masaüstüne kaydedilir (-NoPdf ile kapatılır)
 pcfixer.cmd -Action AutoMaintenance -ReportPath "C:\Raporlar\bakim.pdf"    Raporu .pdf, .html veya .json kaydet
 pcfixer.cmd -Action Drivers -Json             Ekran, ağ, ses, Bluetooth ve depolama sürücüleri
@@ -101,7 +102,7 @@ function Get-PCFixerRequiredPath {
 }
 
 function Invoke-PCFixerAction {
-    param([string]$Name, [switch]$FromMenu, [string]$SelectedSymptom = $Symptom)
+    param([string]$Name, [switch]$FromMenu, [string]$SelectedSymptom = $Symptom, [switch]$DiagnoseStutter)
     if ($Json -and $Name -notin @('Profile','Hardware','Memory','Disk','Network','Startup',
         'Performance','Gaming','GameBenchmark','DisplayRefresh','Targets','Frames','Compare','CleanupPreview','Status','Health','StorageHealth','FullAudit','ProcessTrace','Verify','QuickCheck','IncidentTimeline','Troubleshoot','Drivers','Battery','History')) {
         throw 'Bu işlem için JSON çıktı desteklenmiyor.'
@@ -124,7 +125,11 @@ function Invoke-PCFixerAction {
             Write-PCFixerIncidentTimeline (Get-PCFixerIncidentTimeline -Days $EventDays -IncidentTime $focus) -Json:$Json
         }
         'Troubleshoot' {
-            if (-not $SelectedSymptom) { throw 'Bir sorun seçin: -Symptom Startup, DiskSpace veya UnexpectedShutdown.' }
+            if (-not $SelectedSymptom) { throw 'Bir sorun seçin: -Symptom Startup, DiskSpace, UnexpectedShutdown veya GameStutter.' }
+            if ($SelectedSymptom -eq 'GameStutter') {
+                Invoke-PCFixerAction -Name 'GameBenchmark' -FromMenu:$FromMenu -DiagnoseStutter
+                return
+            }
             $letter = $DriveLetter
             $focus = $IncidentTime
             if ($FromMenu -and $SelectedSymptom -eq 'DiskSpace' -and -not $letter) {
@@ -235,7 +240,24 @@ function Invoke-PCFixerAction {
             $capturePath = $PresentMonPath
             $seconds = $DurationSeconds
             if (-not $durationSpecified) { $seconds = 45 }
-            if ($FromMenu) {
+            $interactiveStutter = $DiagnoseStutter -and ($FromMenu -or (-not $targetId -and -not $Json -and -not [Console]::IsInputRedirected))
+            if ($interactiveStutter) {
+                if (-not $targetId) { $targetId = Read-PCFixerGameStutterProcess }
+                if (-not $targetId) { return }
+                if (-not $framePath) { $framePath = Join-Path ([IO.Path]::GetTempPath()) ('PCFixer-Oyun-' + [guid]::NewGuid().ToString('N') + '.csv') }
+                if (-not $compatibility.IsAdministrator -and -not $capturePath) {
+                    $capturePath = ([string](Read-Host 'PresentMon.exe yolu | İkinci CMD ile elle kayıt için Enter')).Trim().Trim('"')
+                }
+                if ($capturePath -and -not $durationSpecified) { $seconds = 30 }
+                if (-not $capturePath) {
+                    $recordSeconds = [Math]::Max(3, $seconds - 15)
+                    Write-Host 'Sayaçlar başladığında ikinci CMD penceresinde şu komutu çalıştırın. Ardından oyuna dönün.' -ForegroundColor Cyan
+                    Write-Host ('PresentMon.exe --process_id {0} --v1_metrics --qpc_time --timed {1} --terminate_after_timed --output_file "{2}"' -f $targetId,$recordSeconds,$framePath)
+                    if ($compatibility.IsAdministrator) { Write-Host 'Otomatik kayıt için standart CMD penceresinde pcfixer.cmd -Action Troubleshoot -Symptom GameStutter komutunu çalıştırabilirsiniz.' }
+                    if (Read-Host 'Başlatmak için Enter | Geri dönmek için bir karakter girin') { return }
+                }
+            }
+            elseif ($FromMenu) {
                 if (-not [int]::TryParse((Read-Host 'Çalışan oyunun işlem kimliği (PID)'), [ref]$targetId)) { throw 'Sayısal bir PID girin.' }
                 $framePath = Read-Host 'PresentMon tarafından oluşturulacak yeni CSV dosyası'
                 $outputPath = Read-Host 'Kaydedilecek yeni JSON dosyası (isteğe bağlı)'
@@ -251,9 +273,10 @@ function Invoke-PCFixerAction {
             }
             $stageProgress = if (-not $Json) { { param($Percent,$Stage) Write-PCFixerProgress $Percent $Stage } }
             $benchmark = Invoke-PCFixerGamingBenchmark -TargetId $targetId -FramePath $framePath -SwapChain $SwapChain -Seconds $seconds `
-                -Progress $stageProgress -MeasurementsPath $MeasurementsPath -PresentMonPath $capturePath -CaptureDelaySeconds $CaptureDelaySeconds
+                -Progress $stageProgress -MeasurementsPath $MeasurementsPath -PresentMonPath $capturePath -CaptureDelaySeconds $CaptureDelaySeconds -DiagnoseStutter:$DiagnoseStutter
             if ($outputPath) { Export-PCFixerGamingJson -Report $benchmark -Path $outputPath }
             if ($Json) { Write-PCFixerReport $benchmark -Json }
+            elseif ($DiagnoseStutter) { Write-PCFixerGameStutterReport -Benchmark $benchmark -FramePath $framePath }
             else {
                 Write-PCFixerReport $benchmark.Frame
                 $benchmark.Summary | Format-Table -AutoSize | Out-Host
@@ -333,9 +356,9 @@ function Invoke-PCFixerAction {
             $argsForCheck = @{ Check = $check }
             if ($DriveLetter) { $argsForCheck.DriveLetter = $DriveLetter }
             $scans = @(Invoke-PCFixerSystemCheck @argsForCheck)
-            $scans | Format-Table -AutoSize | Out-Host
-            if (@($scans | Where-Object { $_.ExitCode -ne 0 }).Count -gt 0) {
-                throw 'En az bir Windows aracı sıfır dışı çıkış kodu döndürdü. Sonuçları yukarıdan inceleyin.'
+            $scans | Format-Table -Property Tool,Volume,ExitCode,Status,Detail,NextStep -Wrap -AutoSize | Out-Host
+            if (@($scans | Where-Object { $_.ExitCode -ne 0 -or $_.State -eq 'Error' }).Count -gt 0) {
+                throw 'En az bir Windows denetimi dikkat gerektiriyor. Araç sonuçlarını inceleyin.'
             }
         }
     }

@@ -1,6 +1,7 @@
 ﻿#requires -Version 5.1
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
+. (Join-Path $PSScriptRoot '..\Modules\PdfReport.ps1')
 . (Join-Path $PSScriptRoot '..\Modules\ReportExport.ps1')
 
 function Assert-ExportTest {
@@ -13,6 +14,7 @@ $report = [pscustomobject]@{
     Cancelled = $false
     Failed = $false
     Results = @([pscustomobject]@{ Adım = 'Test <b>'; Durum = 'Tamamlandı'; Ayrıntı = 'a & b' })
+    NativeChecks = @([pscustomobject]@{ Stage = 'DISM'; Tool = 'dism.exe'; Volume = $null; ExitCode = 0; State = 'Unknown'; Status = 'Eksik ölçüm'; Detail = 'Sonuç okunamadı.'; NextStep = 'DISM çıktısını inceleyin.' })
     Findings = @()
     DriverFindings = @([pscustomobject]@{ Severity = 'Warning'; Device = 'Aygıt'; Finding = 'İmzasız' })
     Recommendations = @([pscustomobject]@{ Area = 'RAM'; Tags = @('x', 'y') })
@@ -26,10 +28,13 @@ try {
     Assert-ExportTest ($text -notmatch '<b>' -and $text -match 'Test &lt;b&gt;' -and $text -match 'a &amp; b') 'Report values must be HTML-encoded.'
     Assert-ExportTest ($text -match 'İmzasız' -and $text -match 'x, y') 'Findings and array values must be rendered.'
     Assert-ExportTest ($text -match 'Kayıt yok') 'Empty sections must say so.'
+    $decoded = [Net.WebUtility]::HtmlDecode($text)
+    Assert-ExportTest ($decoded -match 'Eksik ölçüm' -and $decoded -match 'Windows araçları' -and $decoded -match 'DISM çıktısını inceleyin') 'HTML must report coverage and native findings.'
 
     $json = Export-PCFixerMaintenanceReport -Report $report -Path (Join-Path $directory 'rapor.json')
     $parsed = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($json, [Text.Encoding]::UTF8))
     Assert-ExportTest (@($parsed.Results).Count -eq 1 -and $parsed.Failed -eq $false) 'JSON report must round-trip.'
+    Assert-ExportTest ($parsed.Assessment.Level -eq 'incomplete' -and $parsed.NativeChecks[0].Tool -eq 'dism.exe' -and $parsed.NativeChecks[0].ExitCode -eq 0) 'JSON must retain the assessment and structured native results.'
     $bytes = [IO.File]::ReadAllBytes($json)
     Assert-ExportTest (-not ($bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB)) 'JSON report must not start with a BOM.'
 

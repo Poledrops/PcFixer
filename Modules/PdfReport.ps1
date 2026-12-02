@@ -43,6 +43,8 @@ function Get-PCFixerStatusColor {
         'Atlandı' { '#8793a3' }
         'Önizleme' { '#1f6feb' }
         'Hata' { '#c62f2f' }
+        'Bulgu' { '#c27d0e' }
+        'Eksik ölçüm' { '#1f6feb' }
         'Durduruldu' { '#c27d0e' }
         default { '#8793a3' }
     }
@@ -67,7 +69,7 @@ function Get-PCFixerAssessmentItems {
     $antivirus = Get-PCFixerProp $defender 'AntivirusEnabled'
     $realTime = Get-PCFixerProp $defender 'RealTimeProtectionEnabled'
     if ($mode -in @('Passive', 'SxS Passive Mode', 'EDR Block Mode')) {
-        Add-Item 'info' 'Microsoft Defender' 'Defender pasif veya EDR modunda çalışıyor. Etkin antivirüs sağlayıcısı ayrıca doğrulanabilir.'
+        Add-Item 'missing' 'Etkin antivirüs' 'Defender pasif veya EDR modunda. Etkin antivirüs doğrulanamadı.'
     }
     elseif ($mode -eq 'Normal' -and ($false -eq $antivirus -or $false -eq $realTime)) {
         Add-Item 'crit' 'Microsoft Defender' 'Antivirüs veya gerçek zamanlı koruma kapalı görünüyor.' 'Windows Güvenliği > Virüs ve tehdit koruması ekranında etkin antivirüsü ve koruma durumunu kontrol edin.'
@@ -75,9 +77,9 @@ function Get-PCFixerAssessmentItems {
     elseif ($true -eq $antivirus -and $true -eq $realTime) {
         if (Get-PCFixerProp $defender 'SignaturesOutOfDate') { Add-Item 'warn' 'Microsoft Defender' 'Gerçek zamanlı koruma açık ancak imzalar güncel değil.' 'Windows Güvenliği > Virüs ve tehdit koruması > Koruma güncelleştirmeleri ekranını açın.' }
         elseif ($false -eq (Get-PCFixerProp $defender 'SignaturesOutOfDate')) { Add-Item 'ok' 'Microsoft Defender' 'Antivirüs ve gerçek zamanlı koruma açık, imzalar güncel.' }
-        else { Add-Item 'info' 'Microsoft Defender' 'Koruma açık. İmza güncelliği okunamadı.' }
+        else { Add-Item 'missing' 'Defender imzaları' 'Koruma açık. İmza güncelliği okunamadı.' }
     }
-    else { Add-Item 'info' 'Microsoft Defender' 'Koruma durumu bu oturumda tam okunamadı.' }
+    else { Add-Item 'missing' 'Microsoft Defender' 'Koruma durumu bu oturumda tam okunamadı.' }
 
     $firewall = Get-PCFixerProp $health 'Firewall'
     $profiles = @(Get-PCFixerList $firewall 'Profiles')
@@ -87,31 +89,38 @@ function Get-PCFixerAssessmentItems {
         $evidence = if ($names) { "Kapalı profiller $names." } else { 'En az bir güvenlik duvarı profili kapalı.' }
         Add-Item 'crit' 'Güvenlik duvarı' $evidence 'Windows Güvenliği > Güvenlik duvarı ve ağ koruması ekranında bağlı ağın profilini kontrol edin.'
     }
-    elseif ($null -eq $firewall -or (Get-PCFixerProp $firewall 'Availability') -ne 'Available' -or $profiles.Count -eq 0) {
-        Add-Item 'info' 'Güvenlik duvarı' 'Durum bu oturumda okunamadı.'
+    if ((Get-PCFixerProp $firewall 'Availability') -ne 'Available' -or $profiles.Count -eq 0) {
+        Add-Item 'missing' 'Güvenlik duvarı' 'Profil bilgileri eksik veya okunamadı.'
     }
-    else { Add-Item 'ok' 'Güvenlik duvarı' 'Okunan profiller etkin.' }
+    elseif (-not $disabledProfiles.Count) { Add-Item 'ok' 'Güvenlik duvarı' 'Okunan profiller etkin.' }
 
     switch (Get-PCFixerProp (Get-PCFixerProp $health 'WindowsUpdate') 'State') {
         'NotReported' { Add-Item 'ok' 'Windows Update' 'Yeniden başlatma beklemiyor.' }
         'Required' { Add-Item 'warn' 'Windows Update' 'Windows Update bir yeniden başlatma gerektiğini bildirdi.' 'Açık çalışmalarınızı kaydedin ve uygun olduğunda Windows Update üzerinden yeniden başlatın.' }
-        default { Add-Item 'info' 'Windows Update' 'Yeniden başlatma durumu okunamadı.' }
+        default { Add-Item 'missing' 'Windows Update' 'Yeniden başlatma durumu okunamadı.' }
     }
 
     $storage = Get-PCFixerProp $context 'Storage'
-    $physicalDisks = @(Get-PCFixerList (Get-PCFixerProp $storage 'PhysicalDisks') 'Devices')
+    $diskInventory = Get-PCFixerProp $storage 'PhysicalDisks'
+    $physicalDisks = @(Get-PCFixerList $diskInventory 'Devices')
     $unhealthyDisks = @($physicalDisks | Where-Object ReportedHealth -eq 'Unhealthy')
     $diskWarnings = @($physicalDisks | Where-Object ReportedHealth -eq 'Warning')
     $reviewDisks = 'Önemli dosyalarınızın yedeğini doğrulayın. Ayrıntılı menüde 21 ile Disk ve kurtarma raporunu açın.'
     if ($unhealthyDisks.Count) { Add-Item 'crit' 'Fiziksel disk sağlığı' ('Windows {0} fiziksel diskin sağlıksız olduğunu bildirdi.' -f $unhealthyDisks.Count) $reviewDisks }
     if ($diskWarnings.Count) { Add-Item 'warn' 'Fiziksel disk sağlığı' ('Windows {0} fiziksel disk için sağlık uyarısı bildirdi.' -f $diskWarnings.Count) $reviewDisks }
+    $unknownDisks = @($physicalDisks | Where-Object { (Get-PCFixerProp $_ 'ReportedHealth') -notin @('Healthy', 'Warning', 'Unhealthy') })
+    if ((Get-PCFixerProp $diskInventory 'InventoryState') -ne 'Available' -or (Get-PCFixerProp $diskInventory 'DeviceLimitReached') -or -not $physicalDisks.Count -or $unknownDisks.Count) {
+        Add-Item 'missing' 'Fiziksel disk sağlığı' 'Disk envanteri veya aygıt sağlık bilgisi eksik.'
+    }
 
-    foreach ($volume in @(Get-PCFixerList (Get-PCFixerProp $profile 'Disk') 'Volumes')) {
+    $volumes = @(Get-PCFixerList (Get-PCFixerProp $profile 'Disk') 'Volumes')
+    if (-not $volumes.Count) { Add-Item 'missing' 'Disk boş alanı' 'Yerel birimlerin boş alanı okunamadı.' }
+    foreach ($volume in $volumes) {
         $size = Get-PCFixerProp $volume 'SizeBytes'
         $free = Get-PCFixerProp $volume 'FreeBytes'
-        if (-not $size -or $null -eq $free) { continue }
-        $freePercent = 100.0 * $free / $size
         $name = '{0}: sürücüsü' -f (Get-PCFixerProp $volume 'DriveLetter')
+        if (-not $size -or $null -eq $free) { Add-Item 'missing' $name 'Birim kapasitesi veya boş alan okunamadı.'; continue }
+        $freePercent = 100.0 * $free / $size
         $text = '{0} boş alan (%{1}).' -f (Format-PCFixerGigabytes $free), (Format-PCFixerNumber $freePercent 'N1')
         $reviewSpace = 'Ayarlar > Sistem > Depolama ekranında bu sürücüde en çok alanı kullanan kategoriyi inceleyin.'
         if ($freePercent -lt 10) { Add-Item 'crit' $name ($text + ' Boş alan %10 eşiğinin altında.') $reviewSpace }
@@ -125,8 +134,9 @@ function Get-PCFixerAssessmentItems {
     if ($null -ne $available) {
         $text = 'Kullanılabilir bellek %{0}, işlenen (commit) bellek %{1}.' -f (Format-PCFixerNumber $available 'N0'), (Format-PCFixerNumber $committed 'N0')
         if ($available -lt 10 -or ($null -ne $committed -and $committed -gt 85)) { Add-Item 'warn' 'Bellek' ($text + ' Bellek baskısı yüksek.') 'Görev Yöneticisi > İşlemler ekranında Bellek sütununa göre sıralayıp en çok bellek kullanan uygulamaları inceleyin.' }
-        else { Add-Item 'ok' 'Bellek' $text }
+        elseif ($null -ne $committed) { Add-Item 'ok' 'Bellek' $text }
     }
+    if ($null -eq $available -or $null -eq $committed) { Add-Item 'missing' 'Bellek' 'Kullanılabilir bellek veya commit oranı okunamadı.' }
 
     $reliability = Get-PCFixerProp $health 'Reliability'
     $signals = @(Get-PCFixerList $reliability 'Signals')
@@ -137,12 +147,12 @@ function Get-PCFixerAssessmentItems {
         Add-Item 'warn' 'Sistem kararlılığı' ("{0} olay türünde {1} kayıt okundu." -f $critical.Count, $observed) 'Ana menüde 3 ile Çökme ve sistem olayları çizelgesini açın ve sorunun yaşandığı saati inceleyin.'
     }
     elseif ($ntfs.Count -gt 0) { Add-Item 'info' 'Sistem kararlılığı' ('Okunan kayıtlarda {0} NTFS olayı bulundu.' -f (Get-PCFixerProp $ntfs[0] 'ObservedCount')) }
-    elseif ($signals.Count -eq 0 -or (Get-PCFixerProp $reliability 'Availability') -in @('Unavailable', 'Partial')) { Add-Item 'info' 'Sistem kararlılığı' 'Olay günlüğü kapsamı eksik veya okunamadı.' }
-    else { Add-Item 'ok' 'Sistem kararlılığı' 'Seçili donanım, disk, güç ve çökme olaylarından kayıt yok.' }
+    if ($signals.Count -eq 0 -or (Get-PCFixerProp $reliability 'Availability') -ne 'Available') { Add-Item 'missing' 'Sistem olay günlüğü' 'Olay günlüğü kapsamı eksik veya okunamadı.' }
+    elseif (-not $critical.Count -and -not $ntfs.Count) { Add-Item 'ok' 'Sistem kararlılığı' 'Seçili donanım, disk, güç ve çökme olaylarından kayıt yok.' }
 
     $unsigned = @(@(Get-PCFixerList $drivers 'Findings') | Where-Object { (Get-PCFixerProp $_ 'Severity') -eq 'Warning' })
     $stale = @(@(Get-PCFixerList $drivers 'Findings') | Where-Object { (Get-PCFixerProp $_ 'Severity') -eq 'Info' })
-    if ((Get-PCFixerProp $drivers 'SourceState') -ne 'Available') { Add-Item 'info' 'Sürücüler' 'Sürücü envanteri okunamadı.' }
+    if ((Get-PCFixerProp $drivers 'SourceState') -ne 'Available') { Add-Item 'missing' 'Sürücüler' 'Sürücü envanteri okunamadı.' }
     elseif ($unsigned.Count -gt 0) { Add-Item 'warn' 'Sürücüler' ('{0} imzasız sürücü bildirildi.' -f $unsigned.Count) 'Sürücü durumu bölümünde adı geçen aygıtı bulun ve üreticisinin resmî sürücü paketini kontrol edin.' }
     elseif ($stale.Count -gt 0) { Add-Item 'info' 'Sürücüler' ('{0} sürücü 2 yıldan eski. Yaş tek başına hata değildir.' -f $stale.Count) }
     else { Add-Item 'ok' 'Sürücüler' 'İmzasız veya eski sürücü bulunmadı.' }
@@ -152,11 +162,26 @@ function Get-PCFixerAssessmentItems {
         $cell = @(Get-PCFixerList $battery 'Batteries')[0]
         $wear = Get-PCFixerProp $cell 'WearPercent'
         $batteryWarn = @(@(Get-PCFixerList $battery 'Findings') | Where-Object { (Get-PCFixerProp $_ 'Severity') -eq 'Warning' })
-        if ($null -eq $wear) { Add-Item 'info' 'Pil' 'Pil kapasitesi okunamadı.' }
+        if ($null -eq $wear) { Add-Item 'missing' 'Pil' 'Pil kapasitesi okunamadı.' }
         elseif ($batteryWarn.Count -gt 0) { Add-Item 'warn' 'Pil' ('Tam şarj kapasitesi tasarım değerinin %{0} altında.' -f (Format-PCFixerNumber $wear 'N0')) 'Prizden ayrıldığında kullanım süresi de azaldıysa üreticinin pil tanı aracını çalıştırın.' }
         else { Add-Item 'ok' 'Pil' ('Pil sağlığı %{0}.' -f (Format-PCFixerNumber (Get-PCFixerProp $cell 'HealthPercent') 'N0')) }
     }
 
+    foreach ($check in @(Get-PCFixerList $Report 'NativeChecks')) {
+        $name = (@($check.Stage, $check.Volume) | Where-Object { $_ }) -join ' · '
+        if ($check.State -eq 'Finding') { Add-Item 'warn' $name $check.Detail $check.NextStep }
+        elseif ($check.State -in @('Unknown', 'Error')) { Add-Item 'missing' $name $check.Detail $check.NextStep }
+    }
+    if ($Report.PSObject.Properties['NativeChecks']) {
+        $coreChecks = @('Windows bütünlüğü', 'Bileşen deposu', 'Disk denetimi')
+        foreach ($step in @(Get-PCFixerList $Report 'Results' | Where-Object { $_.Adım -in $coreChecks -and $_.Durum -in @('Atlandı','Durduruldu','Eksik ölçüm') })) {
+            Add-Item 'missing' $step.Adım $step.Ayrıntı
+        }
+        $performance = Get-PCFixerProp $context 'Performance'
+        if (-not @(Get-PCFixerList $performance 'Samples').Count -or @(Get-PCFixerList $performance 'UnavailableCounters').Count) {
+            Add-Item 'missing' 'Performans sayaçları' 'Bazı kaynak sayaçları eksik veya okunamadı.'
+        }
+    }
     $failed = @(@(Get-PCFixerList $Report 'Results') | Where-Object { (Get-PCFixerProp $_ 'Durum') -eq 'Hata' })
     if ($failed.Count -gt 0) { Add-Item 'crit' 'Bakım adımları' ('{0} adım hata verdi ({1}).' -f $failed.Count, ((@($failed | ForEach-Object { Get-PCFixerProp $_ 'Adım' })) -join ', ')) 'Bakım adımları tablosunda hata veren satırın Ayrıntı alanını inceleyin.' }
     $items.ToArray()
@@ -171,9 +196,18 @@ function Get-PCFixerMaintenancePriorities {
 
 function Get-PCFixerOverallVerdict {
     param([object[]]$Items)
-    if (@($Items | Where-Object Level -eq 'crit').Count) { return [pscustomobject]@{ Level = 'crit'; Title = 'Acil inceleme gerekiyor'; Text = 'Güvenlik, depolama veya bakım adımlarında kritik bulgu var.' } }
-    if (@($Items | Where-Object Level -eq 'warn').Count) { return [pscustomobject]@{ Level = 'warn'; Title = 'Dikkat gerektiren bulgular var'; Text = 'Kritik bir sorun yok, ancak aşağıdaki uyarılar incelenmelidir.' } }
-    [pscustomobject]@{ Level = 'ok'; Title = 'Sistem sağlıklı görünüyor'; Text = 'Denetlenen alanlarda uyarı veya kritik bulgu yok.' }
+    $missingAreas = @($Items | Where-Object Level -eq 'missing' | Select-Object -ExpandProperty Area -Unique)
+    $coverage = if ($missingAreas.Count) { 'Eksik ölçüm alanları {0}.' -f ($missingAreas -join ', ') } else { '' }
+    if (@($Items | Where-Object Level -eq 'crit').Count) {
+        return [pscustomobject]@{ Level = 'crit'; Title = 'Acil inceleme gerekiyor'; Text = "Kritik bulgu var. $coverage".Trim(); MissingAreas = $missingAreas }
+    }
+    if (@($Items | Where-Object Level -eq 'warn').Count) {
+        return [pscustomobject]@{ Level = 'warn'; Title = 'Dikkat gerektiren bulgular var'; Text = "İşaretlenen uyarıları inceleyin. $coverage".Trim(); MissingAreas = $missingAreas }
+    }
+    if ($missingAreas.Count -or -not $Items.Count) {
+        return [pscustomobject]@{ Level = 'incomplete'; Title = 'Eksik ölçüm'; Text = $coverage; MissingAreas = $missingAreas }
+    }
+    [pscustomobject]@{ Level = 'ok'; Title = 'Sistem sağlıklı görünüyor'; Text = 'Denetlenen alanlarda uyarı veya kritik bulgu yok.'; MissingAreas = $missingAreas }
 }
 
 # ---- Grafikler -----------------------------------------------------------------------------
@@ -183,12 +217,12 @@ function New-PCFixerStatusBarSvg {
 
     $rows = @($Results)
     if ($rows.Count -eq 0) { return '' }
-    $order = @('Tamamlandı', 'Önizleme', 'Atlandı', 'Durduruldu', 'Hata')
+    $order = @('Tamamlandı', 'Önizleme', 'Atlandı', 'Bulgu', 'Eksik ölçüm', 'Geri alındı', 'Durduruldu', 'Hata')
     $width = 680.0
     $x = 0.0
     $svg = [Text.StringBuilder]::new()
-    [void]$svg.Append('<svg viewBox="0 0 680 74" role="img" aria-label="Adım durumu dağılımı" xmlns="http://www.w3.org/2000/svg">')
-    $legendX = 0
+    [void]$svg.Append('<svg viewBox="0 0 680 86" role="img" aria-label="Adım durumu dağılımı" xmlns="http://www.w3.org/2000/svg">')
+    $legendIndex = 0
     foreach ($status in $order) {
         $count = @($rows | Where-Object { (Get-PCFixerProp $_ 'Durum') -eq $status }).Count
         if ($count -eq 0) { continue }
@@ -199,18 +233,21 @@ function New-PCFixerStatusBarSvg {
             [void]$svg.AppendFormat([Globalization.CultureInfo]::InvariantCulture, '<text x="{0:0.##}" y="18" text-anchor="middle" fill="#fff" font-size="13" font-weight="700">{1}</text>', ($x + $segment / 2), $count)
         }
         $x += $segment
-        [void]$svg.AppendFormat([Globalization.CultureInfo]::InvariantCulture, '<rect x="{0}" y="46" width="12" height="12" rx="2" fill="{1}"/><text x="{2}" y="57" font-size="13" fill="#2b3544">{3} ({4})</text>', $legendX, $color, ($legendX + 18), (ConvertTo-PCFixerHtmlText $status), $count)
-        $legendX += 40 + 8 * $status.Length
+        $legendX = 170 * ($legendIndex % 4)
+        $legendY = 44 + 23 * [Math]::Floor($legendIndex / 4)
+        [void]$svg.AppendFormat([Globalization.CultureInfo]::InvariantCulture, '<rect x="{0}" y="{1}" width="12" height="12" rx="2" fill="{2}"/><text x="{3}" y="{4}" font-size="13" fill="#2b3544">{5} ({6})</text>', $legendX, $legendY, $color, ($legendX + 18), ($legendY + 11), (ConvertTo-PCFixerHtmlText $status), $count)
+        $legendIndex++
     }
     [void]$svg.Append('</svg>')
     $svg.ToString()
 }
 
 function New-PCFixerColumnChartSvg {
-    param([double[]]$Values, [string]$Unit, [double]$Max, [string]$Color = '#1f6feb', [string]$Format = 'N0')
+    param([object[]]$Values, [string]$Unit, [double]$Max, [string]$Color = '#1f6feb', [string]$Format = 'N0')
 
-    if ($Values.Count -eq 0) { return '<p class="muted">Örnek yok.</p>' }
-    if ($Max -le 0) { $Max = [Math]::Max(1.0, ($Values | Measure-Object -Maximum).Maximum) }
+    $observed = @($Values | Where-Object { $null -ne $_ })
+    if (-not $observed.Count) { return '<p class="muted">Sayaç verisi yok.</p>' }
+    if ($Max -le 0) { $Max = [Math]::Max(1.0, ($observed | Measure-Object -Maximum).Maximum) }
     $ci = [Globalization.CultureInfo]::InvariantCulture
     $slot = 300.0 / $Values.Count
     $barWidth = [Math]::Min(44.0, $slot * 0.6)
@@ -218,10 +255,16 @@ function New-PCFixerColumnChartSvg {
     [void]$svg.Append('<svg viewBox="0 0 320 150" xmlns="http://www.w3.org/2000/svg" role="img">')
     [void]$svg.Append('<line x1="10" y1="118" x2="310" y2="118" stroke="#c9d1db" stroke-width="1"/>')
     for ($i = 0; $i -lt $Values.Count; $i++) {
-        $height = [Math]::Min(96.0, 96.0 * $Values[$i] / $Max)
         $left = 10 + $slot * $i + ($slot - $barWidth) / 2
-        [void]$svg.AppendFormat($ci, '<rect x="{0:0.##}" y="{1:0.##}" width="{2:0.##}" height="{3:0.##}" rx="3" fill="{4}"/>', $left, (118 - $height), $barWidth, [Math]::Max(1.0, $height), $Color)
-        [void]$svg.AppendFormat($ci, '<text x="{0:0.##}" y="{1:0.##}" text-anchor="middle" font-size="11" fill="#2b3544">{2}</text>', ($left + $barWidth / 2), (112 - $height), ($Values[$i].ToString($Format, $script:PCFixerTr)))
+        $height = 0.0
+        $label = '—'
+        if ($null -ne $Values[$i]) {
+            $number = [double]$Values[$i]
+            $height = [Math]::Min(96.0, 96.0 * $number / $Max)
+            $label = $number.ToString($Format, $script:PCFixerTr)
+            [void]$svg.AppendFormat($ci, '<rect x="{0:0.##}" y="{1:0.##}" width="{2:0.##}" height="{3:0.##}" rx="3" fill="{4}"/>', $left, (118 - $height), $barWidth, [Math]::Max(1.0, $height), $Color)
+        }
+        [void]$svg.AppendFormat($ci, '<text x="{0:0.##}" y="{1:0.##}" text-anchor="middle" font-size="11" fill="#2b3544">{2}</text>', ($left + $barWidth / 2), (112 - $height), $label)
         [void]$svg.AppendFormat($ci, '<text x="{0:0.##}" y="134" text-anchor="middle" font-size="11" fill="#5b6675">Ö{1}</text>', ($left + $barWidth / 2), ($i + 1))
     }
     [void]$svg.AppendFormat($ci, '<text x="310" y="147" text-anchor="end" font-size="10" fill="#5b6675">{0}</text>', (ConvertTo-PCFixerHtmlText $Unit))
@@ -379,7 +422,7 @@ body { margin:0; font: 10pt/1.5 "Segoe UI", Arial, sans-serif; color: var(--ink)
 h2 { margin: 20px 0 8px; padding-bottom: 4px; font-size: 13pt; color: var(--navy); border-bottom: 2px solid var(--accent); break-after: avoid; }
 h3 { margin: 12px 0 4px; font-size: 10.5pt; color: var(--navy); break-after: avoid; }
 .verdict { margin-top: 14px; padding: 12px 16px; border-radius: 6px; border: 1px solid var(--line); border-left-width: 8px; background: var(--soft); break-inside: avoid; }
-.verdict.ok { border-left-color: var(--ok); } .verdict.warn { border-left-color: var(--warn); } .verdict.crit { border-left-color: var(--crit); }
+.verdict.ok { border-left-color: var(--ok); } .verdict.warn { border-left-color: var(--warn); } .verdict.crit { border-left-color: var(--crit); } .verdict.incomplete { border-left-color: var(--info); }
 .verdict strong { font-size: 13pt; display:block; } .verdict span { color: var(--muted); }
 .cards { display:grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; }
 .card { border:1px solid var(--line); border-radius: 6px; padding: 8px 10px; break-inside: avoid; background:#fff; }
@@ -409,8 +452,8 @@ tr { break-inside: avoid; } tbody tr:nth-child(even) td { background: var(--soft
     [void]$html.AppendFormat('<div class="meta"><span><b>Tarih:</b> {0}</span><span><b>Sistem:</b> {1}</span><span><b>Oturum:</b> {2}</span><span><b>Durum:</b> {3}</span></div>',
         (& $e ($Now.ToString('dd MMMM yyyy HH:mm', $script:PCFixerTr))), (& $e $windows), (& $e $session), (& $e $stateText))
 
-    $levelWord = @{ ok = 'Sağlıklı'; warn = 'Uyarı'; crit = 'Kritik'; info = 'Bilgi' }
-    $levelColor = @{ ok = '#1a7f4b'; warn = '#c27d0e'; crit = '#c62f2f'; info = '#1f6feb' }
+    $levelWord = @{ ok = 'Sağlıklı'; warn = 'Uyarı'; crit = 'Kritik'; info = 'Bilgi'; missing = 'Eksik' }
+    $levelColor = @{ ok = '#1a7f4b'; warn = '#c27d0e'; crit = '#c62f2f'; info = '#1f6feb'; missing = '#1f6feb' }
     [void]$html.AppendFormat('<div class="verdict {0}"><strong>{1}</strong><span>{2}</span></div>', $verdict.Level, (& $e $verdict.Title), (& $e $verdict.Text))
 
     $done = @($results | Where-Object { (Get-PCFixerProp $_ 'Durum') -eq 'Tamamlandı' }).Count
@@ -437,7 +480,7 @@ tr { break-inside: avoid; } tbody tr:nth-child(even) td { background: var(--soft
     [void]$html.Append('</section>')
 
     [void]$html.Append('<h2>1. Genel değerlendirme</h2><ul class="assess">')
-    foreach ($item in ($items | Sort-Object @{ Expression = { @{ crit = 0; warn = 1; info = 2; ok = 3 }[$_.Level] } })) {
+    foreach ($item in ($items | Sort-Object @{ Expression = { @{ crit = 0; warn = 1; missing = 2; info = 3; ok = 4 }[$_.Level] } })) {
         [void]$html.AppendFormat('<li><div class="dot"><span class="pill" style="background:{0}">{1}</span></div><div><div class="area">{2}</div><div class="txt">{3}</div></div></li>',
             $levelColor[$item.Level], $levelWord[$item.Level], (& $e $item.Area), (& $e $item.Text))
     }
@@ -450,6 +493,13 @@ tr { break-inside: avoid; } tbody tr:nth-child(even) td { background: var(--soft
         , @((Get-PCFixerProp $result 'Adım'), [pscustomobject]@{ Html = ('<span class="pill" style="background:{0}">{1}</span>' -f (Get-PCFixerStatusColor $status), (& $e $status)) }, (Get-PCFixerProp $result 'Ayrıntı'))
     }
     [void]$html.Append((ConvertTo-PCFixerPdfTable -Headers @('Adım', 'Durum', 'Ayrıntı') -Rows @($stepRows)))
+    $nativeRows = @(foreach ($check in @(Get-PCFixerList $Report 'NativeChecks')) {
+        , @($check.Stage, $check.Tool, $check.Volume, $check.ExitCode, $check.Status, $check.Detail, $check.NextStep)
+    })
+    if ($nativeRows.Count) {
+        [void]$html.Append('<h3>Windows araçları</h3>')
+        [void]$html.Append((ConvertTo-PCFixerPdfTable -Headers @('Denetim', 'Araç', 'Birim', 'Kod', 'Durum', 'Bulgu', 'Sıradaki adım') -Rows $nativeRows))
+    }
 
     # Sistem özeti
     $hardware = Get-PCFixerProp $profile 'Hardware'
@@ -498,10 +548,10 @@ tr { break-inside: avoid; } tbody tr:nth-child(even) td { background: var(--soft
     if ($samples.Count -gt 0) {
         [void]$html.Append('<section class="keep"><h2>4. Performans ölçümü</h2>')
         [void]$html.AppendFormat('<p class="muted">{0} örnek, yaklaşık {1} saniye. Değerler anlık sayaç örnekleridir. Süregelen bir sorunu değil ölçüm anını gösterir.</p>', $samples.Count, (Format-PCFixerNumber (Get-PCFixerProp $performance 'ObservationSeconds') 'N0'))
-        $cpuValues = [double[]]@($samples | ForEach-Object { [double](Get-PCFixerProp $_ 'CpuPercent') })
-        $diskValues = [double[]]@($samples | ForEach-Object { [double](Get-PCFixerProp $_ 'DiskBytesPerSecond') / 1MB })
+        $cpuValues = @($samples | ForEach-Object { Get-PCFixerProp $_ 'CpuPercent' })
+        $diskValues = @($samples | ForEach-Object { $value = Get-PCFixerProp $_ 'DiskBytesPerSecond'; if ($null -ne $value) { $value / 1MB } else { $null } })
         $ramMaxGb = if ($null -ne (Get-PCFixerProp $memory 'VisibleBytes')) { [double](Get-PCFixerProp $memory 'VisibleBytes') / 1GB } else { 0 }
-        $ramValues = [double[]]@($samples | ForEach-Object { [double](Get-PCFixerProp $_ 'AvailableRamMiB') / 1024 })
+        $ramValues = @($samples | ForEach-Object { $value = Get-PCFixerProp $_ 'AvailableRamMiB'; if ($null -ne $value) { $value / 1024 } else { $null } })
         [void]$html.Append('<div class="grid2"><div class="chart"><h3>İşlemci kullanımı (%)</h3>')
         [void]$html.Append((New-PCFixerColumnChartSvg -Values $cpuValues -Unit '%' -Max 100 -Color '#1f6feb'))
         [void]$html.Append('</div><div class="chart"><h3>Disk aktarım hızı (MB/sn)</h3>')
@@ -509,9 +559,9 @@ tr { break-inside: avoid; } tbody tr:nth-child(even) td { background: var(--soft
         [void]$html.Append('</div></div><div class="grid2" style="margin-top:10px"><div class="chart"><h3>Kullanılabilir bellek (GB)</h3>')
         [void]$html.Append((New-PCFixerColumnChartSvg -Values $ramValues -Unit 'GB' -Max $ramMaxGb -Color '#6f42c1' -Format 'N1'))
         [void]$html.Append('</div><div class="chart"><h3>Ortalamalar</h3>')
-        $avgCpu = ($cpuValues | Measure-Object -Average).Average
-        $avgDisk = ($diskValues | Measure-Object -Average).Average
-        $peakQueue = ($samples | ForEach-Object { [double](Get-PCFixerProp $_ 'DiskQueueLength') } | Measure-Object -Maximum).Maximum
+        $avgCpu = ($cpuValues | Where-Object { $null -ne $_ } | Measure-Object -Average).Average
+        $avgDisk = ($diskValues | Where-Object { $null -ne $_ } | Measure-Object -Average).Average
+        $peakQueue = ($samples | ForEach-Object { Get-PCFixerProp $_ 'DiskQueueLength' } | Where-Object { $null -ne $_ } | Measure-Object -Maximum).Maximum
         [void]$html.AppendFormat('<table class="kv"><tbody><tr><td>Ortalama işlemci</td><td>%{0}</td></tr><tr><td>Ortalama disk hızı</td><td>{1} MB/sn</td></tr><tr><td>En yüksek disk kuyruğu</td><td>{2}</td></tr></tbody></table>',
             (Format-PCFixerNumber $avgCpu 'N0'), (Format-PCFixerNumber $avgDisk 'N1'), (Format-PCFixerNumber $peakQueue 'N0'))
         [void]$html.Append('</div></div></section>')

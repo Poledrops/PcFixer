@@ -409,6 +409,76 @@ function Get-PCFixerGameResourceSignals {
     }
 }
 
+function Get-PCFixerGameStutterDiagnosis {
+    param($Frame, [object[]]$Samples, [object[]]$LongFrameContext)
+
+    $threshold = $Frame.Pacing.RelativeHitchThresholdMs
+    $frequency = [double][Diagnostics.Stopwatch]::Frequency
+    $hitches = @($LongFrameContext | Where-Object FrameTimeMs -ge $threshold | Sort-Object OffsetSeconds)
+    $overlap = [Collections.Generic.HashSet[long]]::new()
+    $frames = @(foreach ($hitch in $hitches) {
+        $sample = if ($hitch.SampleRelation -eq 'OverlapsFrame') { $hitch.NearbySample }
+        if ($sample) { $null = $overlap.Add($sample.EndQpc) }
+        [pscustomobject]@{
+            OffsetSeconds = $hitch.OffsetSeconds; FrameTimeMs = [Math]::Round($hitch.FrameTimeMs, 2); SampleRelation = $hitch.SampleRelation
+            SampleEndSeconds = $(if ($sample) { [Math]::Round(($sample.EndQpc - $Frame.FirstPresentQpc) / $frequency, 4) } else { $null })
+        }
+    })
+
+    $timeline = @(foreach ($sample in $Samples) {
+        $gameGpu = $sample.Gaming.GameGpu
+        [pscustomobject]@{
+            StartSeconds = [Math]::Round(($sample.StartQpc - $Frame.FirstPresentQpc) / $frequency, 4)
+            EndSeconds = [Math]::Round(($sample.EndQpc - $Frame.FirstPresentQpc) / $frequency, 4)
+            LinkedToLongFrame = $overlap.Contains($sample.EndQpc)
+            CpuPeakPercent = $sample.Gaming.BusiestLogicalProcessorPercent
+            GameGpuPercent = $(if ($gameGpu) { $gameGpu.BusiestEnginePercent } else { $null })
+            AvailableRamMiB = $sample.AvailableRamMiB
+            DiskQueueLength = $sample.DiskQueueLength
+            DiskMiBPerSecond = $(if ($null -ne $sample.DiskBytesPerSecond) { [Math]::Round($sample.DiskBytesPerSecond / 1MB, 2) } else { $null })
+        }
+    })
+
+    $resources = @(
+        @{ Metric = 'CpuPeakPercent'; Label = 'En yoğun mantıksal işlemci (%)'; LoadDirection = 1; Change = 10; Limit = 95
+            Tip = 'Aynı rotayı kalabalık veya görüş mesafesi ayarını bir kademe düşürerek tekrar ölçün.' }
+        @{ Metric = 'GameGpuPercent'; Label = 'Oyunun en yoğun GPU motoru (%)'; LoadDirection = 1; Change = 10; Limit = 95
+            Tip = 'Aynı rotayı render çözünürlüğünü bir kademe düşürerek tekrar ölçün.' }
+        @{ Metric = 'AvailableRamMiB'; Label = 'Kullanılabilir RAM (MiB)'; LoadDirection = -1; Change = 512; Limit = 1024
+            Tip = 'Bellek kullanan bir arka plan uygulamasını kapatıp aynı rotayı tekrar ölçün.' }
+        @{ Metric = 'DiskQueueLength'; Label = 'Toplam disk kuyruğu'; LoadDirection = 1; Change = 1; Limit = 2
+            Tip = 'Aynı bölgeyi ikinci kez yükleyip disk kuyruğunu ve kare sürelerini karşılaştırın.' }
+    )
+    $findings = @(foreach ($resource in $resources) {
+        $key = $resource.Metric
+        $withHitch = @($timeline | Where-Object { $_.LinkedToLongFrame -and $null -ne $_.$key })
+        $other = @($timeline | Where-Object { -not $_.LinkedToLongFrame -and $null -ne $_.$key })
+        $near = if ($withHitch.Count) { ($withHitch | Measure-Object -Property $key -Average).Average }
+        $baseline = if ($other.Count) { ($other | Measure-Object -Property $key -Average).Average }
+        $direction = $resource.LoadDirection
+        $increased = $null -ne $near -and $null -ne $baseline -and ($near - $baseline) * $direction -ge $resource.Change
+        $high = $null -ne $near -and ($near - $resource.Limit) * $direction -ge 0
+        $state = if (-not ($withHitch.Count + $other.Count)) { 'Sayaç okunamadı' }
+            elseif (-not $withHitch.Count) { 'Takılmayla eşleşen veri yok' }
+            elseif ($increased) { 'Takılma sırasında yük daha yüksek' }
+            elseif ($high) { 'Takılma sırasında yüksek yük' }
+            elseif (-not $other.Count) { 'Karşılaştırma örneği yok' }
+            else { 'Belirgin yük artışı gözlenmedi' }
+        [pscustomobject]@{
+            Resource = $resource.Label; State = $state
+            DuringHitch = $(if ($null -ne $near) { [Math]::Round($near, 2) } else { $null })
+            OtherSamples = $(if ($null -ne $baseline) { [Math]::Round($baseline, 2) } else { $null })
+            HitchSampleCount = $withHitch.Count; OtherSampleCount = $other.Count
+            NextStep = $(if ($increased -or $high) { $resource.Tip } else { $null })
+        }
+    })
+    [pscustomobject]@{
+        ThresholdMs = [Math]::Round($threshold, 2); HitchCount = $Frame.Pacing.RelativeHitchCount
+        LinkedSamples = $overlap.Count; LongFrames = $frames; Timeline = $timeline; Resources = $findings
+        NextStep = 'Takılmanın yaşandığı sahneyi aynı ayarlarla yeniden ölçün. Ardından tek bir ayarı değiştirip kare sürelerini karşılaştırın.'
+    }
+}
+
 function Start-PCFixerFrameCapture {
     param([string]$Executable, [string]$Path, [int]$TargetId, [int]$Seconds, [int]$DelaySeconds)
 
@@ -461,7 +531,7 @@ function Stop-PCFixerExpiredFrameCapture {
 
 function Invoke-PCFixerGamingBenchmark {
     param([int]$TargetId, [string]$FramePath, [string]$SwapChain, [int]$Seconds, [scriptblock]$Progress, [string]$MeasurementsPath,
-        [string]$PresentMonPath, [ValidateRange(0,30)][int]$CaptureDelaySeconds = 5)
+        [string]$PresentMonPath, [ValidateRange(0,30)][int]$CaptureDelaySeconds = 5, [switch]$DiagnoseStutter)
 
     $capture = $null
     $temporary = $null
@@ -522,7 +592,7 @@ function Invoke-PCFixerGamingBenchmark {
         $samples = @($live.Samples | Where-Object { $_.StartQpc -ge $frames.FirstPresentQpc -and $_.EndQpc -le $frames.LastPresentQpc })
         if ($samples.Count -lt 2) { throw 'Kare kaydıyla eşleşen en az iki tamamlanmış sayaç örneği gerekir.' }
         $endThermal = Get-PCFixerGamingThermal
-        [pscustomobject]@{
+        $benchmark = [pscustomobject]@{
             Schema = 'PCFixer.GameBenchmark.1'
             WindowsBuild = (Get-PCFixerCompatibility).BuildNumber
             StartedUtc = $live.StartedUtc.ToString('o')
@@ -543,6 +613,11 @@ function Invoke-PCFixerGamingBenchmark {
             LongFrameContext = @(Get-PCFixerLongFrameContext $frames $samples)
             ExternalMeasurements = @(if ($MeasurementsPath) { Read-PCFixerGameMeasurements $MeasurementsPath })
         }
+        if ($DiagnoseStutter) {
+            $stutter = Get-PCFixerGameStutterDiagnosis -Frame $frames -Samples $samples -LongFrameContext $benchmark.LongFrameContext
+            $benchmark | Add-Member -NotePropertyName Stutter -NotePropertyValue $stutter
+        }
+        $benchmark
         if ($Progress) { $null = & $Progress 100 'Oyun raporu hazır.' }
     }
     finally {

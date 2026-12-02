@@ -35,8 +35,9 @@ function New-PdfFixture {
                 Defender = [pscustomobject]@{ Availability = 'Available'; RunningMode = 'Normal'; AntivirusEnabled = $DefenderOn; RealTimeProtectionEnabled = $DefenderOn; TamperProtectionEnabled = $true; SignaturesOutOfDate = $false; SignatureVersion = '1.0' }
                 Firewall = [pscustomobject]@{ Availability = 'Available'; Profiles = @([pscustomobject]@{ Name = 'Public'; Enabled = $true; DefaultInboundAction = 'Block' }) }
                 WindowsUpdate = [pscustomobject]@{ State = 'NotReported' }
-                Reliability = [pscustomobject]@{ Signals = @([pscustomobject]@{ Signal = 'DiskIo'; ObservedCount = 0 }, [pscustomobject]@{ Signal = 'FileSystemNtfs'; ObservedCount = 3 }) }
+                Reliability = [pscustomobject]@{ Availability = 'Available'; Signals = @([pscustomobject]@{ Signal = 'DiskIo'; ObservedCount = 0 }, [pscustomobject]@{ Signal = 'FileSystemNtfs'; ObservedCount = 3 }) }
             }
+            Storage = [pscustomobject]@{ PhysicalDisks = [pscustomobject]@{ InventoryState = 'Available'; Devices = @([pscustomobject]@{ ReportedHealth = 'Healthy' }) } }
             Performance = [pscustomobject]@{ ObservationSeconds = 4; Samples = @(
                 [pscustomobject]@{ CpuPercent = 10; DiskBytesPerSecond = 1MB; AvailableRamMiB = 8192; DiskQueueLength = 1 }
                 [pscustomobject]@{ CpuPercent = 20; DiskBytesPerSecond = 2MB; AvailableRamMiB = 8000; DiskQueueLength = 0 }) }
@@ -59,7 +60,13 @@ $unsigned = Get-PCFixerOverallVerdict -Items @(Get-PCFixerAssessmentItems -Repor
 Assert-PdfTest ($unsigned.Level -eq 'warn') 'Unsigned drivers must be a warning.'
 $bare = [pscustomobject]@{ Cancelled = $false; Failed = $false; Results = @(); Findings = @(); DriverFindings = @(); Recommendations = @() }
 $bareVerdict = Get-PCFixerOverallVerdict -Items @(Get-PCFixerAssessmentItems -Report $bare)
-Assert-PdfTest ($bareVerdict.Level -eq 'ok') 'A report without context must not crash or invent findings.'
+Assert-PdfTest ($bareVerdict.Level -eq 'incomplete' -and $bareVerdict.MissingAreas -contains 'Microsoft Defender' -and $bareVerdict.MissingAreas -contains 'Sistem olay günlüğü') 'A report without context must expose missing coverage.'
+$missing = New-PdfFixture -DefenderOn $false
+$missing.Context.Health.Reliability.Availability = 'Partial'
+$criticalWithGaps = Get-PCFixerOverallVerdict -Items @(Get-PCFixerAssessmentItems $missing)
+Assert-PdfTest ($criticalWithGaps.Level -eq 'crit' -and $criticalWithGaps.MissingAreas -contains 'Sistem olay günlüğü') 'Incomplete coverage must coexist with critical findings.'
+$chart = New-PCFixerColumnChartSvg -Values @($null, 0) -Unit '%' -Max 100
+Assert-PdfTest ($chart.Contains('>—</text>') -and $chart.Contains('>0</text>')) 'Missing samples must remain distinct from measured zeros.'
 
 $priorityReport = New-PdfFixture -DefenderOn $false -FreeFraction 0.08 -Unsigned $true
 $priorityReport.Context.Health.WindowsUpdate.State = 'Required'
@@ -72,11 +79,15 @@ $summaryIndex = $priorityHtml.IndexOf('Şimdi ne yapmalıyım?')
 Assert-PdfTest ($summaryIndex -ge 0 -and $summaryIndex -lt $priorityHtml.IndexOf('Genel değerlendirme')) 'The action summary must appear before the report details.'
 Assert-PdfTest ($priorityHtml.Contains('Sıradaki adım') -and $priorityHtml.Contains('Sistem &gt; Depolama')) 'The next step must be present and HTML-encoded.'
 $storageReport = New-PdfFixture
-$storageReport.Context | Add-Member -NotePropertyName Storage -NotePropertyValue ([pscustomobject]@{
-    PhysicalDisks = [pscustomobject]@{ Devices = @([pscustomobject]@{ ReportedHealth = 'Unhealthy' }) }
-})
+$storageReport.Context.Storage.PhysicalDisks.Devices[0].ReportedHealth = 'Unhealthy'
 $diskPriorities = @(Get-PCFixerMaintenancePriorities -Items @(Get-PCFixerAssessmentItems $storageReport))
 Assert-PdfTest ($diskPriorities.Count -eq 1 -and $diskPriorities[0].Level -eq 'crit' -and $diskPriorities[0].NextStep.Contains('yedeğini')) 'An unhealthy physical disk must surface a backup-related action.'
+$good | Add-Member -NotePropertyName NativeChecks -NotePropertyValue @([pscustomobject]@{
+    Stage = 'CHKDSK'; Tool = 'chkdsk.exe'; Volume = 'C:'; ExitCode = 1; State = 'Finding'; Status = 'Bulgu'; Detail = 'Dosya sistemi bulgusu'; NextStep = 'Yedeği kontrol edin.'
+})
+$nativeHtml = New-PCFixerPdfHtml -Report $good
+Assert-PdfTest ($nativeHtml.Contains('Windows araçları') -and $nativeHtml.Contains('chkdsk.exe') -and $nativeHtml.Contains('Yedeği kontrol edin.')) 'The PDF source must render the native result and its next step.'
+$good.PSObject.Properties.Remove('NativeChecks')
 
 # Pil
 function New-BatteryReport { param([double]$Wear)

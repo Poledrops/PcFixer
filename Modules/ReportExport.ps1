@@ -38,7 +38,9 @@ function ConvertTo-PCFixerMaintenanceHtml {
 
     $status = if ($Export.Cancelled) { 'Durduruldu' } elseif ($Export.Failed) { 'Hata var' } else { 'Tamamlandı' }
     $sections = @(
+        ConvertTo-PCFixerHtmlTable 'Genel değerlendirme' @([pscustomobject]@{ Durum = $Export.Assessment.Title; Ayrıntı = $Export.Assessment.Text })
         ConvertTo-PCFixerHtmlTable 'Adım sonuçları' $Export.Results
+        if ($Export.NativeChecks.Count) { ConvertTo-PCFixerHtmlTable 'Windows araçları' $Export.NativeChecks }
         ConvertTo-PCFixerHtmlTable 'Güvenlik bulguları' $Export.Findings
         ConvertTo-PCFixerHtmlTable 'Sürücü bulguları' $Export.DriverFindings
         ConvertTo-PCFixerHtmlTable 'Sistem önerileri' $Export.Recommendations
@@ -52,6 +54,7 @@ function ConvertTo-PCFixerMaintenanceHtml {
         if ($Export.PSObject.Properties['HistoryTrend']) {
             New-PCFixerHistoryTrendHtml $Export.HistoryTrend
         }
+        if ($Export.Trend.Count) { ConvertTo-PCFixerHtmlTable 'Önceki bakıma göre değişim' $Export.Trend }
     ) -join "`n"
     $meta = '{0} · {1} · {2}' -f $Export.GeneratedUtc, $Export.Windows, $status
     New-PCFixerHtmlDocument -Title 'PCFixer bakım raporu' -Meta $meta -Sections $sections
@@ -136,12 +139,16 @@ function Export-PCFixerMaintenanceReport {
     $full = Get-PCFixerNewReportPath -Path $Path
 
     $compatibility = Get-PCFixerCompatibility
+    $items = @(Get-PCFixerAssessmentItems -Report $Report)
     $export = [pscustomobject]@{
         GeneratedUtc = [datetime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss') + ' UTC'
         Windows = ('{0} {1}' -f $compatibility.WindowsFamily, $compatibility.BuildNumber).Trim()
         Cancelled = [bool]$Report.Cancelled
         Failed = [bool]$Report.Failed
+        Assessment = Get-PCFixerOverallVerdict -Items $items
         Results = @($Report.Results)
+        NativeChecks = @(Get-PCFixerList $Report 'NativeChecks')
+        Trend = @(Get-PCFixerList $Report 'Trend')
         Findings = @($Report.Findings)
         DriverFindings = @($Report.DriverFindings)
         Recommendations = @($Report.Recommendations)
