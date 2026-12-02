@@ -129,15 +129,8 @@ function Export-PCFixerHistoryReport {
     Write-PCFixerNewReportFile -Path $full -Text $html
 }
 
-# Writes a new .html or .json report. Existing files are never overwritten, and the report
-# carries no computer name, account name or hardware identifiers.
-function Export-PCFixerMaintenanceReport {
-    param([Parameter(Mandatory)]$Report, [Parameter(Mandatory)][string]$Path)
-
-    $extension = [IO.Path]::GetExtension($Path).ToLowerInvariant()
-    if ($extension -notin @('.html', '.json')) { throw 'Rapor yolu .html veya .json ile bitmelidir.' }
-    $full = Get-PCFixerNewReportPath -Path $Path
-
+function Get-PCFixerMaintenanceReportData {
+    param([Parameter(Mandatory)]$Report)
     $compatibility = Get-PCFixerCompatibility
     $items = @(Get-PCFixerAssessmentItems -Report $Report)
     $export = [pscustomobject]@{
@@ -160,6 +153,17 @@ function Export-PCFixerMaintenanceReport {
             $export | Add-Member -NotePropertyName DisplayRefresh -NotePropertyValue @($Report.Context.Gaming.DisplayRefresh)
         }
     }
+    $export
+}
+
+# Writes a new .html or .json report. Existing files are never overwritten.
+function Export-PCFixerMaintenanceReport {
+    param([Parameter(Mandatory)]$Report, [Parameter(Mandatory)][string]$Path)
+
+    $extension = [IO.Path]::GetExtension($Path).ToLowerInvariant()
+    if ($extension -notin @('.html', '.json')) { throw 'Rapor yolu .html veya .json ile bitmelidir.' }
+    $full = Get-PCFixerNewReportPath -Path $Path
+    $export = Get-PCFixerMaintenanceReportData -Report $Report
     if ($extension -eq '.html' -and $Report.PSObject.Properties['HistoryTrend']) {
         $export | Add-Member -NotePropertyName HistoryTrend -NotePropertyValue $Report.HistoryTrend
     }
