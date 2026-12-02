@@ -53,6 +53,7 @@ Başlatıcı `RemoteSigned` politikasını yalnızca kendi PowerShell işleminde
 - **Yavaş açılıyor.** Windows günlüğünde varsa son beş açılış süresini ve başlangıç envanterini gösterir. Bir sonraki adım olarak Görev Yöneticisi’ndeki başlangıç etkisi sütununa yönlendirir.
 - **Disk doluyor.** Seçilen yerel sabit sürücünün boş alanını ve ölçülen en büyük klasörleri gösterir. İlk tarama ölçümü kaydeder. Aynı sürücü tekrar tarandığında boş alan farkını ve karşılaştırılabilen klasörlerdeki büyümeyi gösterir. Listeden bir klasörü Dosya Gezgini’nde açabilirsiniz.
 - **Kendi kendine kapanıyor.** Kapanma saati verilirse olayın 15 dakika öncesi ve sonrası incelenir. Mavi ekran, donanım, depolama ve beklenmedik kapanma kayıtlarına göre bir sonraki adım gösterilir.
+- **Oyun takılıyor.** Açık pencerelerden oyunu seçin veya işlem kimliğini girin. PresentMon kare süreleriyle CPU, oyun GPU’su, RAM ve disk kuyruğu ölçümleri aynı zaman çizelgesine yerleştirilir. Eşiği geçen kareler arasından en uzun 12 kare incelenir. Özet, o karelerle çakışan örnekleri diğer örneklerle karşılaştırır ve tekrar ölçümü önerir.
 
 Disk taraması dosyaları değiştirmeden boyutlarını toplar. İlk üç klasör düzeyi listelenebilir ve üst klasörler alt klasörlerinin boyutlarını içerir. Bağlantılar ile çevrimdışı girişler atlanır. Erişim hataları ve süre veya giriş sınırı kısmi sonuç üretebilir. Klasör büyümesi yalnızca karşılaştırılabilir ölçümlerden hesaplanır. Tarama geçmişi, her sürücü için tek ölçüm olarak `%LOCALAPPDATA%\PCFixer` altında tutulur. Klasör yollarının SHA-256 özetleri geçmiş dosyasına kaydedilir. `-Json` çıktısı, mevcut taramada gösterilen klasör yollarını içerir.
 
@@ -60,6 +61,13 @@ Disk taraması dosyaları değiştirmeden boyutlarını toplar. İlk üç klasö
 pcfixer.cmd -Action Troubleshoot -Symptom Startup -EventDays 14
 pcfixer.cmd -Action Troubleshoot -Symptom DiskSpace -DriveLetter C
 pcfixer.cmd -Action Troubleshoot -Symptom UnexpectedShutdown -IncidentTime "2026-12-01 20:15" -Json
+pcfixer.cmd -Action Troubleshoot -Symptom GameStutter
+```
+
+Oyun tanısında standart CMD ile PresentMon konsol uygulamasının yolunu vererek kaydı başlatabilirsiniz. Yönetici menüsünde tanı, ikinci CMD penceresinde çalıştırılacak kayıt komutunu gösterir. İsteğe bağlı `-ReportPath` metriklerle birlikte tüm sayaç zaman çizelgesini JSON olarak kaydeder. Eksik sayaçlar boş değer olarak gösterilir. Aynı ana denk gelen yük olası nedeni incelemek için kullanılır.
+
+```cmd
+pcfixer.cmd -Action Troubleshoot -Symptom GameStutter -ProcessId 1234 -PresentMonPath "C:\Araclar\PresentMon.exe" -DurationSeconds 30 -Path "oyun.csv" -ReportPath "takilma.json"
 ```
 
 ## Otomatik bakım
@@ -94,8 +102,8 @@ Yönetici gerektiren adımlar, yükseltme atlanan standart oturumlarda `Atlandı
 
 Bakım bittiğinde PCFixer **PDF raporunu masaüstüne** `PCFixer-Bakim-Raporu-yyyyMMdd-HHmmss.pdf` adıyla kaydeder. Rapor A4 boyutunda, Türkçe ve sayfa numaralıdır. CMD ve PDF’in ilk sayfasındaki **Şimdi ne yapmalıyım?** özeti en fazla üç bulgu gösterir. Kritik bulgular önce gelir ve her bulgunun yanında dayanağı ile sıradaki adım yer alır. Ayrıntılı raporda şu bölümler bulunur.
 
-1. Genel değerlendirme (sağlıklı / uyarı / kritik) ve özet kartları
-2. Bakım adımları ve durum dağılımı grafiği
+1. Genel değerlendirme (sağlıklı / eksik ölçüm / uyarı / kritik) ve özet kartları
+2. Bakım adımları, durum dağılımı grafiği ve Windows araçlarının sonuçları
 3. Sistem özeti, bellek ve disk doluluğu
 4. Performans ölçümü (işlemci, disk hızı, kullanılabilir bellek grafikleri)
 5. Güvenlik ve kararlılık (Defender, güvenlik duvarı, olay sinyalleri)
@@ -103,6 +111,8 @@ Bakım bittiğinde PCFixer **PDF raporunu masaüstüne** `PCFixer-Bakim-Raporu-y
 7. Öneriler
 
 Değerlendirme kuralları: Defender veya güvenlik duvarı kapalıysa **kritik**. Boş alan %10 altındaysa kritik, %20 altındaysa **uyarı**. Bellek kullanılabilirliği %10 altında veya commit %85 üstündeyse uyarı. Donanım, disk, güç veya çökme olayı ile imzasız sürücü uyarıdır.
+
+Okunamayan kaynaklar genel değerlendirmede listelenir. Doğrulanmış uyarı ve kritik bulgular varsa bunlar önceliğini korur. DISM, SFC ve CHKDSK sonuçları PDF, HTML ve JSON raporlarında ayrı satırlarda gösterilir. Sonuçlarda denetimin adı, ilgili birim, araç çıkış kodu, bulgu ve sıradaki adım bulunur. SFC sonuç iletisi İngilizce ve Türkçe için tanınır. Tanınmayan iletiler **Eksik ölçüm** olarak kaydedilir.
 
 PDF, Windows ile gelen Microsoft Edge'in başsız modu ile üretilir, ek yazılım gerekmez. Edge yoksa veya PDF oluşturulamazsa bakım başarısız sayılmaz, bir uyarı yazılır. Mevcut bir dosyanın üzerine **yazılmaz**. Rapor bilgisayar adı, hesap adı veya donanım kimliği içermez. Yükseltmenin atlandığı standart oturumda DISM, SFC ve CHKDSK çalışmadığı için raporda `Atlandı` görünür.
 
@@ -117,7 +127,7 @@ pcfixer.cmd -Action AutoMaintenance -NoPdf                               & rem P
 
 ### Bakım geçmişi
 
-Tamamlanan her otomatik bakım `%LOCALAPPDATA%\PCFixer\history.json` dosyasına genel durum, uyarı sayıları, birim boş alanı ve bellek bilgisi içeren bir özet ekler. En çok 50 kayıt tutulur. Durdurulan bakımlar geçmişe eklenmez. Önceki bakıma göre fark tablosu konsolda ve PDF raporunda gösterilir. Geçmiş yazılamazsa bakım devam eder.
+Tamamlanan her otomatik bakım `%LOCALAPPDATA%\PCFixer\history.json` dosyasına genel durum, eksik ölçüm alanları, uyarı sayıları, birim boş alanı ve bellek bilgisi içeren bir özet ekler. En çok 50 kayıt tutulur. Durdurulan bakımlar geçmişe eklenmez. Önceki bakımla karşılaştırmada önce kritik bulgu sayısı değerlendirilir. Ölçüm kapsamı değişmişse fark tablosu bunu gösterir. Geçmiş yazılamazsa bakım devam eder.
 
 PDF ve HTML bakım raporlarındaki **Son 30 günün bakım trendi** bölümünde sürücü başına boş alan yüzdesiyle uyarı ve kritik bulgu sayısı aynı tarih ölçeğinde görünür. Grafik, yerel saate göre her günün son bakım kaydını kullanır. Önceki kayıtların grafiğini yeni bir bakım çalıştırmadan HTML olarak dışa aktarabilirsiniz.
 
@@ -128,7 +138,7 @@ pcfixer.cmd -Action History -ReportPath ".\bakim-gecmisi.html"
 
 ### Hata davranışı
 
-Bir adım hata verirse sonraki adımlar sürer, ancak ona bağlı yazma işlemleri çalışmaz. Örneğin CHKDSK başarısız olan birimde optimizasyon analizi ve CBS temizliği yapılmaz. Hata durumunda rapor `Failed` olarak işaretlenir.
+Bir adım hata verirse sonraki bağımsız adımlar sürer. CHKDSK bulgu bildirirse veya taramayı tamamlayamazsa o birim optimizasyon analizine alınmaz. Sistem biriminin disk denetimi veya Windows bütünlüğü doğrulanamadığında bunlara bağlı yazma işlemleri atlanır. Araç denetimi tamamlayamadığında rapor `Failed` olarak işaretlenir.
 
 Çalışırken **0** güvenli durdurmayı ister. Etkin Windows komutu veya geri alınabilir işlem tamamlanınca sonraki adımlara geçilmeden çıkılır.
 
@@ -144,7 +154,7 @@ Tüm komutlar `pcfixer.cmd -Action <Ad>` biçimindedir. Raporlayan komutlar `-Js
 | Birleşik sağlık denetimi | `-Action FullAudit -EventDays 14 -Json` | Profil, güvenlik, olay eğilimleri, disk güvenilirliği ve kurtarma durumu |
 | Hızlı kontrol | `-Action QuickCheck -Json` | Disk alanı, güvenlik, yeniden başlatma ve son beş seçili olay |
 | Olay çizelgesi | `-Action IncidentTimeline -EventDays 7` | Seçili sistem olayları. `-IncidentTime "2026-12-01 20:15"` belirli bir yerel saate odaklanır. `-Json` desteklenir. |
-| Sorunumu bul | `-Action Troubleshoot -Symptom DiskSpace` | `Startup`, `DiskSpace` veya `UnexpectedShutdown` tanısı. `-Json` desteklenir. |
+| Sorunumu bul | `-Action Troubleshoot -Symptom DiskSpace` | `Startup`, `DiskSpace`, `UnexpectedShutdown` veya `GameStutter` tanısı. `-Json` desteklenir. |
 | Uygulama doğrulaması | `-Action Verify -Json` | Test paketleri, canlı raporlar, sağlayıcı erişimi ve doğrulama sınırları |
 | Güvenlik ve olaylar | `-Action Health -EventDays 7` | Defender, güvenlik duvarı ilkesi, Windows Update yeniden başlatma durumu, sistem olayları |
 | Depolama sağlığı | `-Action StorageHealth -Json` | Disk güvenilirlik sayaçları, BitLocker durumu, geri yükleme noktası özeti |

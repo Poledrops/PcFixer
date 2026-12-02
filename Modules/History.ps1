@@ -24,6 +24,7 @@ function New-PCFixerHistorySnapshot {
     [pscustomobject]@{
         Date = $Now.ToString('yyyy-MM-ddTHH:mm:ssZ')
         Verdict = $verdict.Level
+        MissingAreas = $verdict.MissingAreas
         Warnings = @($items | Where-Object Level -eq 'warn').Count
         Criticals = @($items | Where-Object Level -eq 'crit').Count
         Failed = [bool](Get-PCFixerProp $Report 'Failed')
@@ -104,14 +105,29 @@ function Add-PCFixerHistoryEntry {
 function Compare-PCFixerHistory {
     param($Previous, [Parameter(Mandatory)]$Current)
 
-    $rank = @{ ok = 0; warn = 1; crit = 2 }
+    $rank = @{ ok = 0; incomplete = 0; warn = 1; crit = 2 }
+    $labels = @{ ok = 'Sağlıklı'; incomplete = 'Eksik ölçüm'; warn = 'Uyarı'; crit = 'Kritik' }
     $lines = [Collections.Generic.List[object]]::new()
     if ($null -eq $Previous) { return @() }
-    $delta = $rank[[string]$Current.Verdict] - $rank[[string]$Previous.Verdict]
-    $state = if ($delta -lt 0) { 'İyileşti' } elseif ($delta -gt 0) { 'Kötüleşti' } else { 'Değişmedi' }
-    $lines.Add([pscustomobject]@{ Alan = 'Genel durum'; Değişim = $state; Ayrıntı = ('{0} -> {1}' -f $Previous.Verdict, $Current.Verdict) })
+    $previousVerdict = [string]$Previous.Verdict
+    $currentVerdict = [string]$Current.Verdict
+    $previousMissing = @(Get-PCFixerList $Previous 'MissingAreas' | Sort-Object -Unique) -join ', '
+    $currentMissing = @(Get-PCFixerList $Current 'MissingAreas' | Sort-Object -Unique) -join ', '
+    $coverageChanged = $previousMissing -ne $currentMissing -or (($previousVerdict -eq 'incomplete' -or $currentVerdict -eq 'incomplete') -and
+        (-not $Previous.PSObject.Properties['MissingAreas'] -or -not $Current.PSObject.Properties['MissingAreas']))
+    $delta = $rank[$currentVerdict] - $rank[$previousVerdict]
+    $state = if ($coverageChanged) { 'Kapsam değişti' } elseif ($delta -lt 0) { 'İyileşti' } elseif ($delta -gt 0) { 'Kötüleşti' } else { 'Değişmedi' }
+    $lines.Add([pscustomobject]@{ Alan = 'Genel durum'; Değişim = $state; Ayrıntı = ('{0} -> {1}' -f $labels[$previousVerdict], $labels[$currentVerdict]) })
+    if ($coverageChanged) {
+        $beforeCoverage = if ($previousMissing) { $previousMissing } elseif ($Previous.PSObject.Properties['MissingAreas']) { 'Tam' } else { 'Kaydedilmemiş' }
+        $afterCoverage = if ($currentMissing) { $currentMissing } elseif ($Current.PSObject.Properties['MissingAreas']) { 'Tam' } else { 'Kaydedilmemiş' }
+        $lines.Add([pscustomobject]@{ Alan = 'Ölçüm kapsamı'; Değişim = 'Değişti'; Ayrıntı = ('{0} -> {1}' -f $beforeCoverage, $afterCoverage) })
+    }
     if ($Current.Warnings -ne $Previous.Warnings -or $Current.Criticals -ne $Previous.Criticals) {
-        $lines.Add([pscustomobject]@{ Alan = 'Uyarılar'; Değişim = $(if ($Current.Warnings + $Current.Criticals -lt $Previous.Warnings + $Previous.Criticals) { 'İyileşti' } else { 'Kötüleşti' })
+        $findingDelta = $Current.Criticals - $Previous.Criticals
+        if ($findingDelta -eq 0) { $findingDelta = $Current.Warnings - $Previous.Warnings }
+        $change = if ($coverageChanged) { 'Kapsam değişti' } elseif ($findingDelta -lt 0) { 'İyileşti' } else { 'Kötüleşti' }
+        $lines.Add([pscustomobject]@{ Alan = 'Uyarılar'; Değişim = $change
             Ayrıntı = ('uyarı {0} -> {1}, kritik {2} -> {3}' -f $Previous.Warnings, $Current.Warnings, $Previous.Criticals, $Current.Criticals) })
     }
     foreach ($volume in @($Current.Volumes)) {

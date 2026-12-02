@@ -160,26 +160,112 @@ function Invoke-PCFixerSystemCheck {
     }
 }
 
+function Get-PCFixerNativeCheckResult {
+    param([string]$Tool, [string]$Arguments, [string]$Stage, $ExitCode, [string]$Output)
+
+    $volume = if ($Arguments -match '\A([A-Z]:)(\s|\z)') { $Matches[1].ToUpperInvariant() } else { $null }
+    $state = 'Error'
+    $detail = 'Windows aracı taramayı tamamlayamadı.'
+    $next = 'Yönetici CMD oturumunda aynı denetimi yeniden çalıştırıp Windows çıktısını inceleyin.'
+    if ($null -eq $ExitCode) {
+        $detail = 'Windows aracı başlatılamadı veya sonucu okunamadı.'
+    }
+    elseif ($Tool -eq 'chkdsk.exe') {
+        switch ($ExitCode) {
+            0 { $state = 'Clear'; $detail = 'Dosya sistemi hatası bildirilmedi.'; $next = '' }
+            1 { $state = 'Finding'; $detail = 'CHKDSK hata bulunduğunu bildirdi.' }
+            2 { $state = 'Finding'; $detail = 'CHKDSK dosya sistemi temizliğiyle ilgili sonuç bildirdi.' }
+            3 { $detail = 'Birim denetlenemedi veya salt okunur denetimde hatalar giderilemedi.' }
+        }
+        if ($ExitCode -ne 0) { $next = 'Önemli dosyaların yedeğini doğrulayın ve ilgili birimin CHKDSK çıktısını inceleyin.' }
+    }
+    elseif ($Tool -eq 'sfc.exe' -and $Output -match 'found (?:integrity violations|corrupt files)|(?:bütünlük ihlallerini|bütünlük ihlalleri|bozuk dosyalar) buldu') {
+        $state = 'Finding'; $detail = 'SFC korunan sistem dosyalarında bütünlük sorunu bildirdi.'
+        $next = 'Windows Sistem Dosyası Denetleyicisi onarım adımlarını inceleyin.'
+    }
+    elseif ($ExitCode -eq 0) {
+        $state = 'Unknown'
+        $detail = 'Araç tamamlandı. Sonuç iletisi doğrulanamadı.'
+        if ($Tool -eq 'sfc.exe') {
+            switch -Regex ($Output) {
+                'did not find any integrity violations|herhangi bir bütünlük ihlali bulmadı' {
+                    $state = 'Clear'; $detail = 'Korunan sistem dosyalarında bütünlük ihlali bildirilmedi.'; $next = ''; break
+                }
+                'could not perform the requested operation|istenen işlemi gerçekleştiremedi' {
+                    $state = 'Error'; $detail = 'SFC doğrulamayı tamamlayamadı.'; break
+                }
+            }
+        }
+        elseif ($Arguments -match '/AnalyzeComponentStore\z') {
+            if ($Output -match '(?im)^\s*Component Store Cleanup Recommended\s*:\s*(Yes|No)\s*$') {
+                $state = 'Completed'; $next = ''
+                $detail = if ($Matches[1] -eq 'Yes') { 'DISM bileşen deposu temizliği önerdi.' } else { 'DISM bileşen deposu temizliği önermedi.' }
+                if ($Matches[1] -eq 'Yes') { $next = 'Windows Depolama ayarlarında sistem dosyası temizliği seçeneklerini inceleyin.' }
+            }
+        }
+        elseif ($Tool -eq 'dism.exe') {
+            switch -Regex ($Output) {
+                'no component store corruption detected' {
+                    $state = 'Clear'; $detail = 'DISM bileşen deposunda bozulma bildirmedi.'; $next = ''; break
+                }
+                'component store is (not repairable|repairable)|the component store has been corrupted' {
+                    $state = 'Finding'
+                    $detail = if ($Matches[1] -eq 'not repairable') { 'DISM bileşen deposunun onarılamaz durumda olduğunu bildirdi.' }
+                        elseif ($Matches[1] -eq 'repairable') { 'DISM bileşen deposunun onarılabilir durumda olduğunu bildirdi.' }
+                        else { 'DISM bileşen deposunda bozulma bildirdi.' }
+                    $next = 'Windows DISM sistem görüntüsü onarım adımlarını inceleyin.'; break
+                }
+            }
+        }
+        else {
+            $state = 'Completed'; $detail = 'Windows birim optimizasyon analizini tamamladı.'
+            $next = 'Windows Sürücüleri İyileştir ekranında birimin durumunu inceleyin.'
+        }
+    }
+    $status = @{ Clear = 'Sorun bildirilmedi'; Completed = 'Tamamlandı'; Finding = 'Bulgu'; Unknown = 'Eksik ölçüm'; Error = 'Hata' }
+    [pscustomobject]@{ Stage = $Stage; Tool = $Tool; Volume = $volume; ExitCode = $ExitCode; State = $state; Status = $status[$state]; Detail = $detail; NextStep = $next }
+}
+
 function Invoke-PCFixerNative {
     param([string]$Tool, [string]$Arguments, [string]$Stage)
     $path = Join-Path ([Environment]::SystemDirectory) $Tool
-    if (-not [IO.File]::Exists($path)) { throw "Windows aracı bulunamadı: $Tool" }
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $path
     $info.Arguments = $Arguments
     $info.UseShellExecute = $false
     $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
     $info.WorkingDirectory = [Environment]::SystemDirectory
-    $process = [Diagnostics.Process]::Start($info)
+    $process = $null
+    $exitCode = $null
+    $recent = [Collections.Generic.Queue[string]]::new()
     try {
+        $process = [Diagnostics.Process]::Start($info)
         $process.StandardInput.Close()
+        $readers = @($process.StandardOutput, $process.StandardError)
+        $pending = @($readers[0].ReadLineAsync(), $readers[1].ReadLineAsync())
+        while ($pending[0] -or $pending[1]) {
+            $index = if (-not $pending[0]) { 1 } elseif (-not $pending[1]) { 0 }
+                else { [Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]$pending) }
+            $line = $pending[$index].GetAwaiter().GetResult()
+            if ($null -eq $line) { $pending[$index] = $null; continue }
+            $pending[$index] = $readers[$index].ReadLineAsync()
+            $line = $line.Replace([string][char]0, '').Trim()
+            if (-not $line) { continue }
+            Write-Host $line
+            if (-not $line.StartsWith('[')) {
+                if ($recent.Count -eq 32) { $null = $recent.Dequeue() }
+                $recent.Enqueue($line)
+            }
+        }
         $process.WaitForExit()
         $exitCode = $process.ExitCode
     }
-    finally { $process.Dispose() }
+    catch { Write-Host $_.Exception.Message -ForegroundColor Yellow }
+    finally { if ($process) { $process.Dispose() } }
 
-    $status = 'Araç çıktısını inceleyin.'
-    if ($exitCode -ne 0) { $status = 'Sıfır dışı çıkış. Ayrıntı için Windows çıktısını inceleyin.' }
-    Write-Host ("{0} | kod {1} | {2}" -f $Stage, $exitCode, $status)
-    [pscustomobject]@{ Stage = $Stage; Tool = $Tool; ExitCode = $exitCode; Status = $status }
+    $result = Get-PCFixerNativeCheckResult -Tool $Tool -Arguments $Arguments -Stage $Stage -ExitCode $exitCode -Output ($recent -join "`n")
+    Write-Host ('{0} | kod {1} | {2}' -f $Stage, $exitCode, $result.Detail)
+    $result
 }

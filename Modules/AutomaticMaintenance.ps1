@@ -5,15 +5,17 @@
 }
 
 function Invoke-PCFixerAutomaticScan {
-    param([string]$Check, [string]$DriveLetter, [scriptblock]$StopRequested)
+    param([string]$Check, [string]$DriveLetter, [scriptblock]$StopRequested, [Collections.Generic.List[object]]$ResultLog)
 
     $params = @{ Check = $Check; StopRequested = $StopRequested; QuietProgress = $true }
     if ($DriveLetter) { $params.DriveLetter = $DriveLetter }
     $results = @(Invoke-PCFixerSystemCheck @params)
+    $ResultLog.AddRange($results)
     if (& $StopRequested) { return }
-    if ($results.Count -eq 0 -or @($results | Where-Object { $_.ExitCode -ne 0 }).Count -gt 0) {
-        throw 'Windows aracı taramayı sıfır çıkış koduyla tamamlamadı. Ayrıntılar komut çıktısında.'
-    }
+    if (@($results | Where-Object State -eq 'Error').Count) { throw 'En az bir Windows aracı denetimi tamamlayamadı. Araç sonuçlarına bakın.' }
+    if (@($results | Where-Object State -eq 'Finding').Count) { return 'Bulgu' }
+    if ($results.Count -eq 0 -or @($results | Where-Object State -notin @('Clear', 'Completed')).Count) { return 'Eksik ölçüm' }
+    'Tamamlandı'
 }
 
 function Invoke-PCFixerAutomaticMaintenance {
@@ -45,6 +47,7 @@ function Invoke-PCFixerAutomaticMaintenance {
         Cleanup = $null
         EligibleVolumes = @()
         CheckedVolumes = @()
+        NativeChecks = [Collections.Generic.List[object]]::new()
     }
     # Not: Betik blokları dinamik kapsamla çözüldüğünden, iç fonksiyonlardaki $StopRequested
     # parametresiyle çakışmaması için kullanıcı geri çağrısı ayrı bir adla saklanır.
@@ -116,27 +119,31 @@ function Invoke-PCFixerAutomaticMaintenance {
             @{ Status = $status; Detail = $displayTrial.Detail }
         }}
         @{ Name = 'Windows bütünlüğü'; Admin = $true; Run = {
-            Invoke-PCFixerAutomaticScan -Check Integrity -StopRequested $shouldStop
+            $status = Invoke-PCFixerAutomaticScan -Check Integrity -StopRequested $shouldStop -ResultLog $state.NativeChecks
             if (& $shouldStop) { return }
-            $state.NativeIntegrityComplete = $true
-            @{ Status = 'Tamamlandı'; Detail = 'DISM ve SFC taramaları çalıştı. Bulgular Windows çıktısında.' }
+            $state.NativeIntegrityComplete = $status -eq 'Tamamlandı'
+            @{ Status = $status; Detail = 'DISM ve SFC sonuçları Windows araçları bölümünde.' }
         }}
         @{ Name = 'Bileşen deposu'; Admin = $true; Run = {
-            Invoke-PCFixerAutomaticScan -Check ComponentStore -StopRequested $shouldStop
+            $status = Invoke-PCFixerAutomaticScan -Check ComponentStore -StopRequested $shouldStop -ResultLog $state.NativeChecks
             if (& $shouldStop) { return }
-            $state.ComponentStoreComplete = $true
-            @{ Status = 'Tamamlandı'; Detail = 'Bileşen deposu analiz edildi.' }
+            $state.ComponentStoreComplete = $status -eq 'Tamamlandı'
+            @{ Status = $status; Detail = 'DISM analizi Windows araçları bölümünde.' }
         }}
         @{ Name = 'Disk denetimi'; Admin = $true; Run = {
             if ($state.EligibleVolumes.Count -eq 0) { return @{ Status = 'Atlandı'; Detail = 'Denetime uygun yerel NTFS birimi yok.' } }
+            $diskStatuses = [Collections.Generic.List[string]]::new()
             $failed = @(
                 foreach ($volume in $state.EligibleVolumes) {
                     if (& $shouldStop) { break }
                     try {
-                        Invoke-PCFixerAutomaticScan -Check Disk -DriveLetter $volume.DriveLetter -StopRequested $shouldStop
+                        $status = Invoke-PCFixerAutomaticScan -Check Disk -DriveLetter $volume.DriveLetter -StopRequested $shouldStop -ResultLog $state.NativeChecks
                         if (-not (& $shouldStop)) {
-                            $state.CheckedVolumes += $volume
-                            if (($volume.DriveLetter + ':') -eq $compatibility.SystemDrive) { $state.SystemDiskChecked = $true }
+                            $diskStatuses.Add($status)
+                            if ($status -eq 'Tamamlandı') {
+                                $state.CheckedVolumes += $volume
+                                if (($volume.DriveLetter + ':') -eq $compatibility.SystemDrive) { $state.SystemDiskChecked = $true }
+                            }
                         }
                     }
                     catch { Write-Host $_.Exception.Message -ForegroundColor Yellow; $volume.DriveLetter }
@@ -144,13 +151,15 @@ function Invoke-PCFixerAutomaticMaintenance {
             )
             if (& $shouldStop) { return }
             if ($failed.Count) { throw ('Denetim hatası olan birimler: ' + ($failed -join ', ')) }
-            @{ Status = 'Tamamlandı'; Detail = 'Uygun yerel birimler CHKDSK ile salt okunur tarandı.' }
+            $status = if ($diskStatuses.Contains('Bulgu')) { 'Bulgu' }
+                elseif ($diskStatuses.Contains('Eksik ölçüm')) { 'Eksik ölçüm' } else { 'Tamamlandı' }
+            @{ Status = $status; Detail = 'Salt okunur CHKDSK sonuçları Windows araçları bölümünde.' }
         }}
         @{ Name = 'Disk optimizasyon analizi'; Admin = $true; Run = {
             if ($state.CheckedVolumes.Count -eq 0) { return @{ Status = 'Atlandı'; Detail = 'Disk denetimini tamamlayan uygun birim yok.' } }
             $failed = @(foreach ($volume in $state.CheckedVolumes) {
                 if (& $shouldStop) { break }
-                try { Invoke-PCFixerAutomaticScan -Check DiskOptimization -DriveLetter $volume.DriveLetter -StopRequested $shouldStop }
+                try { $null = Invoke-PCFixerAutomaticScan -Check DiskOptimization -DriveLetter $volume.DriveLetter -StopRequested $shouldStop -ResultLog $state.NativeChecks }
                 catch { Write-Host $_.Exception.Message -ForegroundColor Yellow; $volume.DriveLetter }
             })
             if (& $shouldStop) { return }
@@ -228,6 +237,7 @@ function Invoke-PCFixerAutomaticMaintenance {
         Cancelled = $state.Cancelled
         Failed = @($results | Where-Object Durum -eq 'Hata').Count -gt 0
         Results = $results
+        NativeChecks = $state.NativeChecks.ToArray()
         Recommendations = $(if ($null -ne $state.Profile) { $state.Profile.Recommendations })
         Findings = $(if ($null -ne $state.Health) { $state.Health.Findings })
         DriverFindings = $(if ($null -ne $state.Drivers) { $state.Drivers.Findings })
@@ -250,6 +260,10 @@ function Write-PCFixerAutomaticReport {
     $title = if ($Report.Cancelled) { 'Bakım güvenli adım sınırında durduruldu.' } else { 'Otomatik bakım raporu' }
     Write-Host $title -ForegroundColor Cyan
     if (@($Report.Results).Count) { $Report.Results | Format-Table -Wrap -AutoSize | Out-Host }
+    if ($Report.NativeChecks) {
+        Write-Host 'Windows araçları' -ForegroundColor Cyan
+        $Report.NativeChecks | Format-Table -Property Tool,Volume,ExitCode,Status,Detail,NextStep -Wrap -AutoSize | Out-Host
+    }
     if ($Report.Findings) {
         Write-Host 'Güvenlik bulguları' -ForegroundColor Cyan
         $Report.Findings | Format-Table -Wrap -AutoSize | Out-Host
@@ -263,7 +277,10 @@ function Write-PCFixerAutomaticReport {
         Write-Host 'Sistem önerileri' -ForegroundColor Cyan
         $Report.Recommendations | Format-Table -Wrap -AutoSize | Out-Host
     }
-    $priorities = @(Get-PCFixerMaintenancePriorities -Items @(Get-PCFixerAssessmentItems -Report $Report))
+    $items = @(Get-PCFixerAssessmentItems -Report $Report)
+    $verdict = Get-PCFixerOverallVerdict -Items $items
+    Write-Host ('{0} | {1}' -f $verdict.Title, $verdict.Text) -ForegroundColor Cyan
+    $priorities = @(Get-PCFixerMaintenancePriorities -Items $items)
     Write-Host ''
     Write-Host 'Şimdi ne yapmalıyım?' -ForegroundColor Cyan
     if (-not $priorities.Count) { Write-Host 'Tamamlanan kontrollerde öncelikli bulgu yok.' }

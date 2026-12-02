@@ -43,6 +43,18 @@ try {
     $linked = @(Get-PCFixerLongFrameContext $frame @($priorSample))
     Assert-GamingTest ($linked[0].SampleRelation -eq 'PrecedesFrame') 'Nearby prior counters must not be labeled as overlapping a frame.'
 
+    $before = [pscustomobject]@{ StartQpc = $sample.StartQpc; EndQpc = $priorSample.EndQpc
+        Gaming = [pscustomobject]@{ BusiestLogicalProcessorPercent = 45; GameGpu = $null }; AvailableRamMiB = 4000; DiskQueueLength = 0; DiskBytesPerSecond = 0 }
+    $during = [pscustomobject]@{ StartQpc = $before.EndQpc; EndQpc = $sample.EndQpc
+        Gaming = [pscustomobject]@{ BusiestLogicalProcessorPercent = 97; GameGpu = $null }; AvailableRamMiB = 4000; DiskQueueLength = 0; DiskBytesPerSecond = $null }
+    $matchingFrames = @(Get-PCFixerLongFrameContext $frame @($before,$during))
+    $stutter = Get-PCFixerGameStutterDiagnosis -Frame $frame -Samples @($before,$during) -LongFrameContext $matchingFrames
+    Assert-GamingTest ($stutter.HitchCount -eq 1 -and $stutter.LongFrames.Count -eq 1 -and $stutter.LinkedSamples -eq 1) 'Only threshold-crossing frames and actual overlaps should enter the diagnosis.'
+    Assert-GamingTest ($stutter.Resources[0].DuringHitch -eq 97 -and $stutter.Resources[0].OtherSamples -eq 45 -and $stutter.Resources[0].NextStep) 'An overlapping CPU load increase must provide evidence and a repeat test.'
+    $gpuFinding = $stutter.Resources[1]
+    Assert-GamingTest ($null -eq $gpuFinding.DuringHitch -and $null -eq $gpuFinding.OtherSamples -and $gpuFinding.HitchSampleCount -eq 0 -and $gpuFinding.OtherSampleCount -eq 0) 'Unavailable GPU data must not be reported as zero.'
+    Assert-GamingTest ($stutter.Timeline[0].DiskMiBPerSecond -eq 0 -and $null -eq $stutter.Timeline[1].DiskMiBPerSecond) 'The timeline must distinguish zero throughput from a missing counter.'
+
     & {
         $target = Get-Process -Id $PID
         $fakeExecutable = Join-Path $directory 'PresentMon-Test.exe'
@@ -74,7 +86,9 @@ try {
             param([switch]$Gaming,$TargetProcessId,$DurationSeconds,$Progress,$StopRequested)
             Assert-GamingTest ($null -ne $StopRequested -and (& $StopRequested)) 'Sampling must stop when the recording child finishes.'
             $now = [datetime]::UtcNow
-            $sample = [pscustomobject]@{ StartQpc = $state.First; EndQpc = $state.First }
+            $sample = [pscustomobject]@{ StartQpc = $state.First; EndQpc = $state.First
+                Gaming = [pscustomobject]@{ BusiestLogicalProcessorPercent = 10; GameGpu = $null }
+                AvailableRamMiB = $null; DiskQueueLength = $null; DiskBytesPerSecond = $null }
             Start-Sleep -Milliseconds 10
             [pscustomobject]@{ StartedUtc = $now; FinishedUtc = [datetime]::UtcNow; Samples = @($sample,$sample); UnavailableCounters = @() }
         }
@@ -83,6 +97,9 @@ try {
             $result = Invoke-PCFixerGamingBenchmark -TargetId $PID -FramePath $automaticCsv -PresentMonPath $fakeExecutable -Seconds 5
             Assert-GamingTest ($result.CaptureMode -eq 'PCFixerPresentMon' -and $result.Frame.FrameIntervals -eq 2 -and
                 [IO.File]::Exists($automaticCsv) -and -not [IO.File]::Exists($state.Temporary)) 'Successful automatic recording must publish only the completed CSV.'
+            [IO.File]::Delete($automaticCsv)
+            $diagnosis = Invoke-PCFixerGamingBenchmark -TargetId $PID -FramePath $automaticCsv -PresentMonPath $fakeExecutable -Seconds 5 -DiagnoseStutter
+            Assert-GamingTest ($diagnosis.Stutter.HitchCount -eq 0 -and $diagnosis.Stutter.Timeline.Count -eq 2 -and $diagnosis.Stutter.NextStep) 'The capture entry point must produce a diagnosis even when no hitch occurred.'
             [IO.File]::Delete($automaticCsv)
             $state.Fail = $true
             $failed = $false
