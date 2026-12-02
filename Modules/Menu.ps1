@@ -219,6 +219,7 @@ function Write-PCFixerDashboard {
             '1  Analiz, bakım ve optimizasyon'
             '2  Hızlı kontrol'
             '3  Çökme ve sistem olayları çizelgesi'
+            '4  Sorunumu bul'
             'M  Ayrıntılı menü'
             'H  Komut yardımı'
             '0  Güvenli çıkış'

@@ -68,6 +68,10 @@ try {
     $localIncidentTime = (Get-Date).AddHours(-1).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)
     $timeline = Invoke-PCFixerTestJson -Arguments @('-Action','IncidentTimeline','-IncidentTime',$localIncidentTime)
     Assert-PCFixerIntegration ($timeline.Availability -in @('Available','Partial','Unavailable') -and $timeline.Events.Count -le 100 -and $timeline.IncidentUtc) 'Timeline must accept a local incident date containing a space through the CMD launcher.'
+    $troubleshoot = Invoke-PCFixerTestJson -Arguments @('-Action','Troubleshoot','-Symptom','UnexpectedShutdown','-IncidentTime',$localIncidentTime)
+    Assert-PCFixerIntegration ($troubleshoot.Symptom -eq 'UnexpectedShutdown' -and $troubleshoot.Timeline.IncidentUtc -eq $timeline.IncidentUtc -and $troubleshoot.NextStep) 'Troubleshoot must report a next step for the requested incident window through the CMD launcher.'
+    $mainMenu = @(Write-PCFixerDashboard -Compatibility $fixtureWindows -MainMenu -Width 79 6>&1)
+    Assert-PCFixerIntegration (($mainMenu.MessageData.Message -join ' ') -match '4\s+Sorunumu bul') 'The main dashboard must expose guided troubleshooting on key 4.'
     $null = & $launcher -Action History -ReportPath $historyHtml
     Assert-PCFixerIntegration ($LASTEXITCODE -eq 0 -and ([IO.File]::ReadAllText($historyHtml)).Contains('Son 30 günün bakım trendi')) 'Maintenance history chart must export through the CMD launcher.'
 

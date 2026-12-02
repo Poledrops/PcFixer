@@ -36,16 +36,31 @@ Açılış ekranında:
 | **1** | Oyun tanısını, ekran yenileme denemesini ve sistem bakımını başlatır |
 | **2** | Hızlı kontrolü açar |
 | **3** | Çökme ve sistem olayları çizelgesini açar |
+| **4** | Sorunumu bul menüsünü açar |
 | **0** | Güvenli çıkış |
 | **M** | Ayrıntılı menü (seçenek numarası + Enter). `*` yönetici gerektiren işlemleri işaretler. |
 
 Başlatıcı `RemoteSigned` politikasını yalnızca kendi PowerShell işleminde kullanır. Kurumsal yürütme politikaları önceliğini korur. Kuruluşunuz kod imzası gerektiriyorsa betikleri dağıtmadan önce imzalayın. [Windows PowerShell yürütme ilkeleri](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1)
 
-`pcfixer.cmd` standart oturumda açılırsa kendini **yönetici olarak yeniden başlatır** (UAC onayı ister, yeni pencere `cmd /k` ile açık kalır). `-Action QuickCheck`, `-Action IncidentTimeline`, `-Action Verify`, `-Action Gaming`, `-Action GameBenchmark`, `-Action Compare` ve `-Action DisplayRefresh` komutları standart oturumda çalışır. Yükseltmeyi atlamak için `set PCFIXER_NO_ELEVATE=1` kullanın. Onay verilmezse program başlamaz. Yükseltilen pencerenin çıkış kodu çağırana iletilmez.
+`pcfixer.cmd` standart oturumda açılırsa kendini **yönetici olarak yeniden başlatır** (UAC onayı ister, yeni pencere `cmd /k` ile açık kalır). `-Action QuickCheck`, `-Action IncidentTimeline`, `-Action Troubleshoot`, `-Action Verify`, `-Action Gaming`, `-Action GameBenchmark`, `-Action Compare` ve `-Action DisplayRefresh` komutları standart oturumda çalışır. Yükseltmeyi atlamak için `set PCFIXER_NO_ELEVATE=1` kullanın. Onay verilmezse program başlamaz. Yükseltilen pencerenin çıkış kodu çağırana iletilmez.
 
 **Hızlı kontrol** yerel sabit sürücülerin boş alanını, Defender ve güvenlik duvarı durumunu, Windows Update'in yeniden başlatma gereksinimini ve en yeni beş seçili sistem olayını gösterir.
 
 **Çökme ve sistem olayları çizelgesi** mavi ekran, beklenmedik kapanma, donanım ve disk olaylarını en yeniden eskiye sıralar. Saat sorusunda Enter varsayılan olarak son yedi günü gösterir. Olayın yerel saatini `2026-12-01 20:15` biçiminde girerek o dakikanın 15 dakika öncesini ve sonrasını inceleyebilirsiniz. Görünüm en çok 100 olay gösterir ve günlük kapsamı eksikse bunu bildirir. Saat, olay türü, kaynak ve olay kimliği gösterilir.
+
+### Sorunumu bul
+
+- **Yavaş açılıyor.** Windows günlüğünde varsa son beş açılış süresini ve başlangıç envanterini gösterir. Bir sonraki adım olarak Görev Yöneticisi’ndeki başlangıç etkisi sütununa yönlendirir.
+- **Disk doluyor.** Seçilen yerel sabit sürücünün boş alanını ve ölçülen en büyük klasörleri gösterir. İlk tarama ölçümü kaydeder. Aynı sürücü tekrar tarandığında boş alan farkını ve karşılaştırılabilen klasörlerdeki büyümeyi gösterir. Listeden bir klasörü Dosya Gezgini’nde açabilirsiniz.
+- **Kendi kendine kapanıyor.** Kapanma saati verilirse olayın 15 dakika öncesi ve sonrası incelenir. Mavi ekran, donanım, depolama ve beklenmedik kapanma kayıtlarına göre bir sonraki adım gösterilir.
+
+Disk taraması dosyaları değiştirmeden boyutlarını toplar. İlk üç klasör düzeyi listelenebilir ve üst klasörler alt klasörlerinin boyutlarını içerir. Bağlantılar ile çevrimdışı girişler atlanır. Erişim hataları ve süre veya giriş sınırı kısmi sonuç üretebilir. Klasör büyümesi yalnızca karşılaştırılabilir ölçümlerden hesaplanır. Tarama geçmişi, her sürücü için tek ölçüm olarak `%LOCALAPPDATA%\PCFixer` altında tutulur. Klasör yollarının SHA-256 özetleri geçmiş dosyasına kaydedilir. `-Json` çıktısı, mevcut taramada gösterilen klasör yollarını içerir.
+
+```cmd
+pcfixer.cmd -Action Troubleshoot -Symptom Startup -EventDays 14
+pcfixer.cmd -Action Troubleshoot -Symptom DiskSpace -DriveLetter C
+pcfixer.cmd -Action Troubleshoot -Symptom UnexpectedShutdown -IncidentTime "2026-12-01 20:15" -Json
+```
 
 ## Otomatik bakım
 
@@ -129,6 +144,7 @@ Tüm komutlar `pcfixer.cmd -Action <Ad>` biçimindedir. Raporlayan komutlar `-Js
 | Birleşik sağlık denetimi | `-Action FullAudit -EventDays 14 -Json` | Profil, güvenlik, olay eğilimleri, disk güvenilirliği ve kurtarma durumu |
 | Hızlı kontrol | `-Action QuickCheck -Json` | Disk alanı, güvenlik, yeniden başlatma ve son beş seçili olay |
 | Olay çizelgesi | `-Action IncidentTimeline -EventDays 7` | Seçili sistem olayları. `-IncidentTime "2026-12-01 20:15"` belirli bir yerel saate odaklanır. `-Json` desteklenir. |
+| Sorunumu bul | `-Action Troubleshoot -Symptom DiskSpace` | `Startup`, `DiskSpace` veya `UnexpectedShutdown` tanısı. `-Json` desteklenir. |
 | Uygulama doğrulaması | `-Action Verify -Json` | Test paketleri, canlı raporlar, sağlayıcı erişimi ve doğrulama sınırları |
 | Güvenlik ve olaylar | `-Action Health -EventDays 7` | Defender, güvenlik duvarı ilkesi, Windows Update yeniden başlatma durumu, sistem olayları |
 | Depolama sağlığı | `-Action StorageHealth -Json` | Disk güvenilirlik sayaçları, BitLocker durumu, geri yükleme noktası özeti |
