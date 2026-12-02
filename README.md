@@ -1,5 +1,7 @@
 # PCFixer
 
+<img src="assets/pcfixer-logo.png" alt="PCFixer logosu, turkuaz halka içindeki beyaz kuzgun" width="176" height="176">
+
 Windows 10 ve Windows 11 için Türkçe, güvenlik odaklı bakım ve tanı aracı. Sistem sağlığını ölçer, raporlar ve yalnızca tam geri alınabilen iki değişiklik yapar. Oyun performansını kare süreleri üzerinden karşılaştırır.
 
 - **Bağımlılık yok.** Windows PowerShell 5.1 ve `pcfixer.cmd` yeterlidir. Kurulum, paket yöneticisi ve arka plan hizmeti gerekmez.
