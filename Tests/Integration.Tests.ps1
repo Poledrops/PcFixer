@@ -62,6 +62,11 @@ try {
     Assert-PCFixerIntegration ($preview.PSObject.Properties.Name -contains 'Count') 'Cleanup preview returned an invalid JSON document.'
     $display = Invoke-PCFixerTestJson -Arguments @('-Action','DisplayRefresh')
     Assert-PCFixerIntegration ($display.PSObject.Properties.Name -contains 'Screens') 'Display refresh must be available through the CMD launcher.'
+    $quick = Invoke-PCFixerTestJson -Arguments @('-Action','QuickCheck','-EventDays','1')
+    Assert-PCFixerIntegration ($quick.Disk.Availability -in @('Available','Partial','Unavailable') -and $quick.Firewall.Profiles.Count -eq 3 -and $quick.Timeline.Events.Count -le 5) 'Quick check must return bounded diagnostics through the CMD launcher.'
+    $localIncidentTime = (Get-Date).AddHours(-1).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)
+    $timeline = Invoke-PCFixerTestJson -Arguments @('-Action','IncidentTimeline','-IncidentTime',$localIncidentTime)
+    Assert-PCFixerIntegration ($timeline.Availability -in @('Available','Partial','Unavailable') -and $timeline.Events.Count -le 100 -and $timeline.IncidentUtc) 'Timeline must accept a local incident date containing a space through the CMD launcher.'
 
     $header = 'Application,ProcessID,SwapChainAddress,PresentedFrameTimeMs'
     [IO.File]::WriteAllLines($beforePath, [string[]]@($header, 'test.exe,20,0xb,10', 'test.exe,20,0xb,10', 'test.exe,20,0xb,10'))

@@ -2,7 +2,7 @@
 param(
     [ValidateSet('Menu','Help','Profile','Hardware','Memory','Disk','Network','Startup','Performance',
         'Targets','Frames','Compare','PowerTrial','Gaming','GameBenchmark','DisplayRefresh','CleanupPreview','Cleanup','DiskCheck','DiskOptimization',
-        'Integrity','ComponentStore','Status','Recover','Undo','Health','StorageHealth','FullAudit','ProcessTrace','Verify','AutoMaintenance','Drivers','Battery','History')]
+        'Integrity','ComponentStore','Status','Recover','Undo','Health','StorageHealth','FullAudit','ProcessTrace','Verify','AutoMaintenance','QuickCheck','IncidentTimeline','Drivers','Battery','History')]
     [string]$Action = 'Menu',
     [string]$ReportPath,
     [switch]$NoPdf,
@@ -26,7 +26,8 @@ param(
     [switch]$IncludeGpu,
     [string]$Id,
     [switch]$ProbeGateway,
-    [switch]$Json
+    [switch]$Json,
+    [string]$IncidentTime
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,6 +50,9 @@ PCFixer  |  Windows 10 / Windows 11
 
 pcfixer.cmd                                  Renkli etkileşimli menü
 pcfixer.cmd -Action AutoMaintenance           Güvenlik kontrollü otomatik bakım
+pcfixer.cmd -Action QuickCheck -Json          Disk alanı, güvenlik, güncelleme ve son olaylar
+pcfixer.cmd -Action IncidentTimeline -EventDays 7   Çökme ve sistem olayları çizelgesi
+pcfixer.cmd -Action IncidentTimeline -IncidentTime "2026-12-01 20:15"   Yerel saatin 15 dk çevresi
                                               Bakım sonunda PDF raporu masaüstüne kaydedilir (-NoPdf ile kapatılır)
 pcfixer.cmd -Action AutoMaintenance -ReportPath "C:\Raporlar\bakim.pdf"    Raporu .pdf, .html veya .json kaydet
 pcfixer.cmd -Action Drivers -Json             Ekran, ağ, ses, Bluetooth ve depolama sürücüleri
@@ -94,7 +98,7 @@ function Get-PCFixerRequiredPath {
 function Invoke-PCFixerAction {
     param([string]$Name, [switch]$FromMenu)
     if ($Json -and $Name -notin @('Profile','Hardware','Memory','Disk','Network','Startup',
-        'Performance','Gaming','GameBenchmark','DisplayRefresh','Targets','Frames','Compare','CleanupPreview','Status','Health','StorageHealth','FullAudit','ProcessTrace','Verify','Drivers','Battery','History')) {
+        'Performance','Gaming','GameBenchmark','DisplayRefresh','Targets','Frames','Compare','CleanupPreview','Status','Health','StorageHealth','FullAudit','ProcessTrace','Verify','QuickCheck','IncidentTimeline','Drivers','Battery','History')) {
         throw 'Bu işlem için JSON çıktı desteklenmiyor.'
     }
     switch ($Name) {
@@ -105,6 +109,14 @@ function Invoke-PCFixerAction {
             Add-PCFixerReportTrend $report
             Save-PCFixerMaintenanceOutputs -Report $report -ReportPath $ReportPath -NoPdf:$NoPdf
             if ($report.Failed) { exit 1 }
+        }
+        'QuickCheck' { Write-PCFixerQuickCheck (Get-PCFixerQuickCheck -Days $EventDays) -Json:$Json }
+        'IncidentTimeline' {
+            $focus = $IncidentTime
+            if ($FromMenu -and -not $focus) {
+                $focus = ([string](Read-Host "Olayın yerel saati (YYYY-AA-GG SS:DD). Son $EventDays gün için Enter")).Trim()
+            }
+            Write-PCFixerIncidentTimeline (Get-PCFixerIncidentTimeline -Days $EventDays -IncidentTime $focus) -Json:$Json
         }
         'Drivers' { Write-PCFixerReport (Get-PCFixerDriverAssessment) -Json:$Json }
         'Battery' { Write-PCFixerReport (Get-PCFixerBatteryAssessment) -Json:$Json }
@@ -352,7 +364,7 @@ function Show-PCFixerMenu {
     $invalid = $false
     :mainMenuLoop while ($true) {
         Write-PCFixerDashboard -Compatibility $Compatibility -MainMenu
-        if ($invalid) { Write-Host 'Geçersiz giriş. 1, 0, M veya H tuşunu kullanın.' -ForegroundColor Yellow }
+        if ($invalid) { Write-Host 'Geçersiz giriş. 1, 2, 3, M, H veya 0 tuşunu kullanın.' -ForegroundColor Yellow }
         $invalid = $false
         Write-Host 'Seçim: ' -NoNewline
         $choice = [Console]::ReadKey($true).KeyChar.ToString().ToUpperInvariant()
@@ -378,6 +390,11 @@ function Show-PCFixerMenu {
                     Save-PCFixerMaintenanceOutputs -Report $report -ReportPath $ReportPath -NoPdf:$NoPdf
                     if ($report.Cancelled) { return }
                 }
+                catch { Write-Host $_.Exception.Message -ForegroundColor Red }
+            }
+            { $_ -in @('2', '3') } {
+                $diagnostics = @{ '2' = 'QuickCheck'; '3' = 'IncidentTimeline' }
+                try { Invoke-PCFixerAction -Name $diagnostics[$choice] -FromMenu }
                 catch { Write-Host $_.Exception.Message -ForegroundColor Red }
             }
             'H' { Show-PCFixerHelp }

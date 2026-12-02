@@ -61,6 +61,23 @@ $bare = [pscustomobject]@{ Cancelled = $false; Failed = $false; Results = @(); F
 $bareVerdict = Get-PCFixerOverallVerdict -Items @(Get-PCFixerAssessmentItems -Report $bare)
 Assert-PdfTest ($bareVerdict.Level -eq 'ok') 'A report without context must not crash or invent findings.'
 
+$priorityReport = New-PdfFixture -DefenderOn $false -FreeFraction 0.08 -Unsigned $true
+$priorityReport.Context.Health.WindowsUpdate.State = 'Required'
+$priorities = @(Get-PCFixerMaintenancePriorities -Items @(Get-PCFixerAssessmentItems $priorityReport))
+Assert-PdfTest ($priorities.Count -eq 3) 'The maintenance summary shows at most three findings.'
+Assert-PdfTest (($priorities.Level -join ',') -eq 'crit,crit,warn') 'Critical findings must precede warnings.'
+Assert-PdfTest ($priorities[1].Area -eq 'C: sürücüsü' -and $priorities[1].NextStep.Contains('Depolama')) 'The low disk result must include a drive-specific action.'
+$priorityHtml = New-PCFixerPdfHtml -Report $priorityReport
+$summaryIndex = $priorityHtml.IndexOf('Şimdi ne yapmalıyım?')
+Assert-PdfTest ($summaryIndex -ge 0 -and $summaryIndex -lt $priorityHtml.IndexOf('Genel değerlendirme')) 'The action summary must appear before the report details.'
+Assert-PdfTest ($priorityHtml.Contains('Sıradaki adım') -and $priorityHtml.Contains('Sistem &gt; Depolama')) 'The next step must be present and HTML-encoded.'
+$storageReport = New-PdfFixture
+$storageReport.Context | Add-Member -NotePropertyName Storage -NotePropertyValue ([pscustomobject]@{
+    PhysicalDisks = [pscustomobject]@{ Devices = @([pscustomobject]@{ ReportedHealth = 'Unhealthy' }) }
+})
+$diskPriorities = @(Get-PCFixerMaintenancePriorities -Items @(Get-PCFixerAssessmentItems $storageReport))
+Assert-PdfTest ($diskPriorities.Count -eq 1 -and $diskPriorities[0].Level -eq 'crit' -and $diskPriorities[0].NextStep.Contains('yedeğini')) 'An unhealthy physical disk must surface a backup-related action.'
+
 # Pil
 function New-BatteryReport { param([double]$Wear)
     $r = New-PdfFixture

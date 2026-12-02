@@ -124,7 +124,11 @@ function Read-PCFixerSystemEventMetadata {
     if ($Oldest) { $selection.Oldest = $true }
     Get-WinEvent @selection -ErrorAction Stop | ForEach-Object {
         try {
-            [pscustomobject]@{ TimeCreated = $_.TimeCreated }
+            [pscustomobject]@{
+                TimeCreated = $_.TimeCreated
+                Provider = Get-PCFixerHealthProperty $_ 'ProviderName'
+                EventId = Get-PCFixerHealthProperty $_ 'Id'
+            }
         }
         finally {
             if ($_ -is [IDisposable]) { $_.Dispose() }
@@ -133,11 +137,12 @@ function Read-PCFixerSystemEventMetadata {
 }
 
 function Get-PCFixerEventSlice {
-    param([string]$Filter, [switch]$Oldest, [int]$Limit)
+    param([string]$Filter, [switch]$Oldest, [int]$Limit, [switch]$IncludeEvents)
     $count = 0
     $latest = $null
     $truncated = $false
     $source = 'Available'
+    $events = [Collections.Generic.List[object]]::new()
     try {
         $maxEvents = if ($Oldest) { $Limit } else { $Limit + 1 }
         Read-PCFixerSystemEventMetadata -Filter $Filter -Oldest:$Oldest -MaxEvents $maxEvents | ForEach-Object {
@@ -146,6 +151,9 @@ function Get-PCFixerEventSlice {
                 if ($_.TimeCreated -is [datetime]) {
                     $timeUtc = $_.TimeCreated.ToUniversalTime()
                     if ($null -eq $latest -or $timeUtc -gt $latest) { $latest = $timeUtc }
+                    if ($IncludeEvents) {
+                        $events.Add([pscustomobject]@{ TimeUtc = $timeUtc; Provider = $_.Provider; EventId = $_.EventId })
+                    }
                 }
             }
             else { $truncated = $true }
@@ -163,17 +171,13 @@ function Get-PCFixerEventSlice {
         ObservedCount = $(if ($source -ne 'Unavailable') { $count })
         Truncated = $truncated
         LatestUtc = $latest
+        Events = $events.ToArray()
     }
 }
 
-function Get-PCFixerReliabilityAudit {
-    param([ValidateRange(1,30)][int]$Days = 7)
-    $now = [DateTime]::UtcNow
-    $milliseconds = [long]$Days * 86400000
-    $limit = 400
-
+function Get-PCFixerSystemEventFilters {
     # Each condition pairs an event source with IDs meaningful for that source.
-    $signals = [ordered]@{
+    [ordered]@{
         HardwareWhea = "Provider[@Name='Microsoft-Windows-WHEA-Logger'] and (Level=1 or Level=2 or Level=3)"
         DiskIo = "Provider[@Name='disk'] and (EventID=7 or EventID=11 or EventID=51 or EventID=153 or EventID=157)"
         StorageTimeout = "(Provider[@Name='storahci'] or Provider[@Name='stornvme'] or Provider[@Name='storport'] or Provider[@Name='Microsoft-Windows-Storage-Storport']) and EventID=129"
@@ -182,11 +186,28 @@ function Get-PCFixerReliabilityAudit {
         UnexpectedShutdown6008 = "Provider[@Name='EventLog'] and EventID=6008"
         BugCheck1001 = "Provider[@Name='Microsoft-Windows-WER-SystemErrorReporting'] and EventID=1001"
     }
+}
+
+function Get-PCFixerEventRetention {
+    param([datetime]$StartUtc)
     $retained = Get-PCFixerEventSlice -Oldest -Limit 1
     $coverage = 'Unknown'
     if ($null -ne $retained.LatestUtc) {
-        $coverage = if ($retained.LatestUtc -le $now.AddDays(-$Days)) { 'OldestRecordPrecedesWindow' } else { 'OldestRecordInsideWindow' }
+        $coverage = if ($retained.LatestUtc -le $StartUtc) { 'OldestRecordPrecedesWindow' } else { 'OldestRecordInsideWindow' }
     }
+    [pscustomobject]@{
+        Coverage = $coverage
+        OldestUtc = $(if ($null -ne $retained.LatestUtc) { $retained.LatestUtc.ToString('o') } else { $null })
+    }
+}
+
+function Get-PCFixerReliabilityAudit {
+    param([ValidateRange(1,30)][int]$Days = 7)
+    $now = [DateTime]::UtcNow
+    $milliseconds = [long]$Days * 86400000
+    $limit = 400
+    $signals = Get-PCFixerSystemEventFilters
+    $retention = Get-PCFixerEventRetention -StartUtc $now.AddDays(-$Days)
     $results = @(foreach ($entry in $signals.GetEnumerator()) {
         $filter = "*[System[TimeCreated[timediff(@SystemTime) <= $milliseconds and timediff(@SystemTime) >= 0] and ($($entry.Value))]]"
         $slice = Get-PCFixerEventSlice -Filter $filter -Limit $limit
@@ -201,15 +222,77 @@ function Get-PCFixerReliabilityAudit {
     $available = @($results | Where-Object { $_.Availability -eq 'Available' }).Count
     $unavailable = @($results | Where-Object { $_.Availability -eq 'Unavailable' }).Count
     $source = if ($unavailable -eq $results.Count) { 'Unavailable' }
-        elseif ($available -ne $results.Count -or $coverage -ne 'OldestRecordPrecedesWindow') { 'Partial' }
+        elseif ($available -ne $results.Count -or $retention.Coverage -ne 'OldestRecordPrecedesWindow') { 'Partial' }
         else { 'Available' }
     [pscustomobject]@{
         Availability = $source
         RequestedStartUtc = $now.AddDays(-$Days).ToString('o')
-        OldestRetainedRecordUtc = $(if ($null -ne $retained.LatestUtc) { $retained.LatestUtc.ToString('o') })
-        RetentionCoverage = $coverage
+        OldestRetainedRecordUtc = $retention.OldestUtc
+        RetentionCoverage = $retention.Coverage
         PerSignalLimit = $limit
         Signals = $results
+    }
+}
+
+function Get-PCFixerIncidentTimeline {
+    param([ValidateRange(1,30)][int]$Days = 7, [string]$IncidentTime, [ValidateRange(1,100)][int]$Limit = 100)
+
+    $now = [datetime]::UtcNow
+    $start = $now.AddDays(-$Days)
+    $end = $now
+    $incidentUtc = $null
+    if ($IncidentTime) {
+        $culture = [Globalization.CultureInfo]::InvariantCulture
+        $localTime = [datetime]::MinValue
+        if (-not [datetime]::TryParseExact($IncidentTime, 'yyyy-MM-dd HH:mm', $culture, [Globalization.DateTimeStyles]::None, [ref]$localTime) -or $localTime.Year -lt 1601) {
+            throw 'Yerel tarih ve saati YYYY-AA-GG SS:DD biçiminde girin.'
+        }
+        $zone = [TimeZoneInfo]::Local
+        if ($zone.IsInvalidTime($localTime) -or $zone.IsAmbiguousTime($localTime)) {
+            throw 'Bu yerel saat, saat dilimi geçişi nedeniyle belirlenemiyor. Yakın bir saat seçin.'
+        }
+        $incidentUtc = [TimeZoneInfo]::ConvertTimeToUtc($localTime, $zone)
+        if ($incidentUtc -gt $now) { throw 'Olay saati gelecekte olamaz.' }
+        $start = $incidentUtc.AddMinutes(-15)
+        if ($incidentUtc.AddMinutes(15) -lt $end) { $end = $incidentUtc.AddMinutes(15) }
+    }
+
+    $retention = Get-PCFixerEventRetention -StartUtc $start
+    $startText = $start.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+    $endText = $end.ToString('o', [Globalization.CultureInfo]::InvariantCulture)
+    $filters = Get-PCFixerSystemEventFilters
+    $events = [Collections.Generic.List[object]]::new()
+    $truncated = $false
+    $unavailable = 0
+    $partial = $false
+    foreach ($entry in $filters.GetEnumerator()) {
+        $filter = "*[System[TimeCreated[@SystemTime >= '$startText' and @SystemTime <= '$endText'] and ($($entry.Value))]]"
+        $slice = Get-PCFixerEventSlice -Filter $filter -Limit $Limit -IncludeEvents
+        if ($slice.Truncated) { $truncated = $true }
+        if ($slice.Availability -eq 'Unavailable') { $unavailable++ }
+        if ($slice.Availability -ne 'Available' -and -not $slice.Truncated) { $partial = $true }
+        foreach ($event in $slice.Events) {
+            $events.Add([pscustomobject]@{
+                TimeUtc = $event.TimeUtc.ToString('o')
+                Signal = $entry.Key
+                Provider = $event.Provider
+                EventId = $event.EventId
+            })
+        }
+    }
+    $availability = if ($unavailable -eq $filters.Count) { 'Unavailable' }
+        elseif ($partial -or $retention.Coverage -ne 'OldestRecordPrecedesWindow') { 'Partial' }
+        else { 'Available' }
+
+    [pscustomobject]@{
+        Availability = $availability
+        StartUtc = $startText
+        EndUtc = $endText
+        IncidentUtc = $(if ($null -ne $incidentUtc) { $incidentUtc.ToString('o') } else { $null })
+        OldestRetainedRecordUtc = $retention.OldestUtc
+        RetentionCoverage = $retention.Coverage
+        Truncated = $truncated -or $events.Count -gt $Limit
+        Events = @($events | Sort-Object TimeUtc -Descending | Select-Object -First $Limit)
     }
 }
 
@@ -260,5 +343,17 @@ function Get-PCFixerHealthAudit {
         WindowsUpdate = $windowsUpdate
         Reliability = $reliability
         Findings = @(Get-PCFixerHealthFindings -Defender $defender -Firewall $firewall -WindowsUpdate $windowsUpdate -Reliability $reliability)
+    }
+}
+
+function Get-PCFixerQuickCheck {
+    param([ValidateRange(1,30)][int]$Days = 7)
+
+    [pscustomobject]@{
+        Disk = Get-PCFixerFixedDriveSpace
+        Defender = Get-PCFixerDefenderAudit
+        Firewall = Get-PCFixerFirewallAudit
+        WindowsUpdate = Get-PCFixerPendingRestart
+        Timeline = Get-PCFixerIncidentTimeline -Days $Days -Limit 5
     }
 }
