@@ -100,10 +100,13 @@ pcfixer.cmd -Action AutoMaintenance -NoPdf                               & rem P
 
 ### Bakım geçmişi
 
-Tamamlanan her otomatik bakım, `%LOCALAPPDATA%PCFixerhistory.json` içine kimlik içermeyen kısa bir özet olarak eklenir (genel durum, uyarı sayıları, birim boş alanı, bellek). En çok 50 kayıt tutulur, durdurulan bakımlar kaydedilmez. Bir sonraki bakımda önceki ile fark tablosu konsolda ve PDF/HTML raporunda ("Önceki bakıma göre değişim") gösterilir. Geçmiş yazılamazsa bakım etkilenmez.
+Tamamlanan her otomatik bakım `%LOCALAPPDATA%\PCFixer\history.json` dosyasına genel durum, uyarı sayıları, birim boş alanı ve bellek bilgisi içeren bir özet ekler. En çok 50 kayıt tutulur. Durdurulan bakımlar geçmişe eklenmez. Önceki bakıma göre fark tablosu konsolda ve PDF raporunda gösterilir. Geçmiş yazılamazsa bakım devam eder.
+
+PDF ve HTML bakım raporlarındaki **Son 30 günün bakım trendi** bölümünde sürücü başına boş alan yüzdesiyle uyarı ve kritik bulgu sayısı aynı tarih ölçeğinde görünür. Grafik, yerel saate göre her günün son bakım kaydını kullanır. Önceki kayıtların grafiğini yeni bir bakım çalıştırmadan HTML olarak dışa aktarabilirsiniz.
 
 ```cmd
 pcfixer.cmd -Action History -Json
+pcfixer.cmd -Action History -ReportPath ".\bakim-gecmisi.html"
 ```
 
 ### Hata davranışı
@@ -136,7 +139,7 @@ Tüm komutlar `pcfixer.cmd -Action <Ad>` biçimindedir. Raporlayan komutlar `-Js
 | Disk denetimi | `-Action DiskCheck -DriveLetter C` | **Yönetici.** CHKDSK durum taraması |
 | Optimizasyon analizi | `-Action DiskOptimization -DriveLetter C` | **Yönetici.** Uygun yerel NTFS birimlerinde `defrag /A` analizi |
 | Bütünlük denetimi | `-Action Integrity` | **Yönetici.** DISM `/ScanHealth`, `/CheckHealth` ve SFC `/verifyonly` |
-| Bakım geçmişi | `-Action History -Json` | Önceki bakımların özeti (en çok 50 kayıt) |
+| Bakım geçmişi | `-Action History -ReportPath ".\bakim-gecmisi.html"` | Son 30 günün grafiği. `-Json` saklanan en çok 50 kaydı listeler. |
 | Sürücü durumu | `-Action Drivers -Json` | Ekran, ağ, ses, Bluetooth ve depolama sürücülerinin sağlayıcı, sürüm, tarih, yaş ve imza durumu. Aygıt kimliği toplanmaz. |
 | Pil sağlığı | `-Action Battery -Json` | **Dizüstü.** Tasarım ve tam şarj kapasitesinden aşınma yüzdesi, döngü sayısı. %15 üstü bilgi, %30 üstü uyarı. Masaüstünde `NoBattery` döner. Seri numarası toplanmaz. |
 | Bileşen deposu | `-Action ComponentStore` | **Yönetici.** DISM bileşen deposu boyutu ve bakım önerisi |
@@ -330,8 +333,10 @@ Her test dosyası geçince bir "passed" satırı yazar ve 0 ile çıkar. Kapsam:
 
 - Windows 11 Pro derleme 26300'de gerçek CMD başlatıcısı, donanım ve depolama tanısı, CPU/bellek/disk/GPU sayaçları ve süreç zaman serisi doğrulandı.
 - Standart kullanıcıyla birleşik denetim Defender, güvenlik duvarı, Windows Update, olay günlüğü ve iki fiziksel disk verisi aldı. BitLocker ve Sistem Geri Yükleme sağlayıcıları o oturumda erişilemedi.
+- Windows 11 Pro derleme 26300'de yönetici CMD ile DISM `/ScanHealth`, DISM `/CheckHealth` ve SFC `/verifyonly` sıfır çıkış koduyla tamamlandı. Ana menüde **1** ile başlatılan bakım **0** ile güvenli sınırda durdu.
+- Bu yönetici oturumunda Windows, `chkdsk.exe` başlatılırken hem PCFixer içinde hem de doğrudan çalıştırmada `Erişim engellendi` döndürdü. Canlı disk denetiminin sonucu bu oturumda alınamadı.
 - Hata ve kurtarma testleri sentetik değişiklikler kullanır. NTFS testi geçici dosyada gerçek sıkıştırma ve geri açmayı sınar.
-- **Doğrulanmadı:** canlı yönetici işlemi, Windows 10 ve gerçek bir A/B oyun kazanımı.
+- Gerçek CBS sıkıştırması, Windows 10 ve canlı A/B oyun kazanımı doğrulama kapsamı dışında kaldı.
 
 ## Lisans
 

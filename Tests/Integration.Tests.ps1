@@ -28,7 +28,8 @@ $afterPath = Join-Path $directory 'after.csv'
 $manifestPath = Join-Path $directory 'comparison.json'
 $binaryPath = Join-Path $directory 'compression.log'
 $ledgerPrefix = Join-Path $directory ('txn-' + [guid]::NewGuid().ToString('D'))
-$artifacts = @($beforePath, $afterPath, $manifestPath, $binaryPath, "$ledgerPrefix.staging", "$ledgerPrefix.intent.json")
+$historyHtml = Join-Path $directory 'history.html'
+$artifacts = @($beforePath, $afterPath, $manifestPath, $binaryPath, $historyHtml, "$ledgerPrefix.staging", "$ledgerPrefix.intent.json")
 
 try {
     $missing = Resolve-PCFixerLocalDataFile -Path $beforePath -Extension '.csv' -AllowMissingLeaf
@@ -67,6 +68,8 @@ try {
     $localIncidentTime = (Get-Date).AddHours(-1).ToString('yyyy-MM-dd HH:mm', [Globalization.CultureInfo]::InvariantCulture)
     $timeline = Invoke-PCFixerTestJson -Arguments @('-Action','IncidentTimeline','-IncidentTime',$localIncidentTime)
     Assert-PCFixerIntegration ($timeline.Availability -in @('Available','Partial','Unavailable') -and $timeline.Events.Count -le 100 -and $timeline.IncidentUtc) 'Timeline must accept a local incident date containing a space through the CMD launcher.'
+    $null = & $launcher -Action History -ReportPath $historyHtml
+    Assert-PCFixerIntegration ($LASTEXITCODE -eq 0 -and ([IO.File]::ReadAllText($historyHtml)).Contains('Son 30 günün bakım trendi')) 'Maintenance history chart must export through the CMD launcher.'
 
     $header = 'Application,ProcessID,SwapChainAddress,PresentedFrameTimeMs'
     [IO.File]::WriteAllLines($beforePath, [string[]]@($header, 'test.exe,20,0xb,10', 'test.exe,20,0xb,10', 'test.exe,20,0xb,10'))
