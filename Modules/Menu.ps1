@@ -20,6 +20,8 @@
                 '8' = @('A/B karşılaştır', 'Compare')
                 '9' = @('CSV hedefleri', 'Targets')
                 '10' = @('Güç planı dene', 'PowerTrial', $true)
+                '27' = @('Oyun tanısı', 'Gaming')
+                '28' = @('Oyun benchmarkı', 'GameBenchmark')
             }
         }
         [pscustomobject]@{
@@ -213,7 +215,7 @@ function Write-PCFixerDashboard {
     if ($MainMenu) {
         $scope = if ($Compatibility.IsAdministrator) { 'Uygun CBS günlükleri sıkıştırılabilir.' } else { 'Standart oturumda analiz ve önizleme.' }
         $entries = @(
-            '1  Otomatik bakımı başlat'
+            '1  Analiz, bakım ve optimizasyon'
             '0  Güvenli çıkış'
             'M  Ayrıntılı menü'
             'H  Komut yardımı'

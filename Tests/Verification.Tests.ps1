@@ -41,12 +41,16 @@ function Invoke-PCFixerVerificationChild {
     elseif ($Arguments -like '*Performance*') {
         $output = if ($script:simulateInvalidJson) { 'broken' } else { '{"Samples":[{},{}],"UnavailableCounters":[]}' }
     }
+    elseif ($Arguments -like '*Gaming*') {
+        $output = '{"Graphics":{"Direct3DDefaultAdapter":{},"Vulkan":{"State":"Observed"},"HagsEffectiveState":"ReportedByWddm"},"Thermal":{"State":"Partial"},"Summary":[{},{},{},{}],"UnavailableCounters":[]}'
+    }
     [pscustomobject]@{ Status = 'Passed'; ExitCode = 0; Seconds = 1; Detail = $null; Output = $output }
 }
 
 $report = Invoke-PCFixerVerification
-Assert-VerificationTest ($report.Status -eq 'Partial' -and $report.TestsPassed -eq 14) 'An unavailable live provider must not appear as a failing test or a complete run.'
+Assert-VerificationTest ($report.Status -eq 'Partial' -and $report.TestsPassed -eq 15) 'An unavailable live provider must not appear as a failing test or a complete run.'
 Assert-VerificationTest ($report.LiveChecks[0].Status -eq 'Partial' -and $report.LiveChecks[1].Status -eq 'Passed') 'Live provider and counter states should be distinct.'
+Assert-VerificationTest ($report.LiveChecks[2].Check -eq 'Gaming' -and $report.LiveChecks[2].Status -eq 'Passed') 'Verification must check the live gaming path.'
 $script:simulateInvalidJson = $true
 $report = Invoke-PCFixerVerification
 Assert-VerificationTest ($report.Status -eq 'Failed' -and $report.LiveChecks[1].Status -eq 'Failed') 'An invalid live report must fail verification.'

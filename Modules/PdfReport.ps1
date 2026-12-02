@@ -453,6 +453,17 @@ tr { break-inside: avoid; } tbody tr:nth-child(even) td { background: var(--soft
         [void]$html.Append((ConvertTo-PCFixerPdfTable -Headers @('Şarj', 'Sağlık', 'Aşınma', 'Döngü') -NoWrap @(0, 1, 2, 3) -Rows $batteryRows))
     }
 
+    $gaming = Get-PCFixerProp $context 'Gaming'
+    if ($gaming) {
+        [void]$html.Append('<h3>Oyun ve sistem sayaçları</h3>')
+        $gamingRows = @(Get-PCFixerList $gaming 'Summary' | Where-Object Samples -gt 0 |
+            ForEach-Object { , @($_.Metric, $_.Samples, $_.Average, $_.Maximum) })
+        [void]$html.Append((ConvertTo-PCFixerPdfTable -Headers @('Sayaç', 'Örnek', 'Ortalama', 'En yüksek') -Rows $gamingRows -Empty 'Oyun sayaçları okunamadı.'))
+        $gamingEvents = @(Get-PCFixerList $gaming 'Events' | ForEach-Object { , @($_.Signal, $_.Availability, $_.Count, $_.LatestUtc) })
+        [void]$html.Append((ConvertTo-PCFixerPdfTable -Headers @('Olay', 'Durum', 'Adet', 'Son kayıt (UTC)') -Rows $gamingEvents -Empty 'Oyun kararlılığı olayları okunamadı.'))
+        [void]$html.Append('<p class="muted">FPS ve kare gecikmesi için oyun sırasında GameBenchmark çalıştırın.</p>')
+    }
+
     # Öneriler
     $recommendationRows = @(@(Get-PCFixerList $Report 'Recommendations') | Where-Object { $null -ne $_ } | ForEach-Object { , @((Get-PCFixerProp $_ 'Section'), (Get-PCFixerProp $_ 'Evidence'), (Get-PCFixerProp $_ 'Review')) })
     [void]$html.Append('<h2>7. Öneriler</h2>')

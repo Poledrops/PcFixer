@@ -1,13 +1,15 @@
 ﻿[CmdletBinding()]
 param(
     [ValidateSet('Menu','Help','Profile','Hardware','Memory','Disk','Network','Startup','Performance',
-        'Targets','Frames','Compare','PowerTrial','CleanupPreview','Cleanup','DiskCheck','DiskOptimization',
+        'Targets','Frames','Compare','PowerTrial','Gaming','GameBenchmark','CleanupPreview','Cleanup','DiskCheck','DiskOptimization',
         'Integrity','ComponentStore','Status','Recover','Undo','Health','StorageHealth','FullAudit','ProcessTrace','Verify','AutoMaintenance','Drivers','Battery','History')]
     [string]$Action = 'Menu',
     [string]$ReportPath,
     [switch]$NoPdf,
     [string]$Path,
     [string]$Manifest,
+    [string]$DpcPath,
+    [string]$MeasurementsPath,
     [string]$Application,
     [ValidateRange(1, [int]::MaxValue)][int]$ProcessId,
     [string]$SwapChain,
@@ -25,6 +27,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$durationSpecified = $PSBoundParameters.ContainsKey('DurationSeconds')
 if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion -lt [version]'5.1') {
     throw 'PCFixer, Windows PowerShell 5.1 ile başlatılmalıdır. pcfixer.cmd dosyasını kullanın.'
 }
@@ -33,7 +36,7 @@ if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion -lt [v
 $windowsModules = Join-Path $PSHOME 'Modules'
 $machineModules = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'WindowsPowerShell\Modules'
 $env:PSModulePath = "$windowsModules;$machineModules"
-foreach ($module in @('Assessment','Health','StorageHealth','Performance','ProcessTrace','Transactions','Interface','Maintenance','Drivers','Battery','ReportExport','PdfReport','History','AutomaticMaintenance','PowerTrial','Verification','Menu')) {
+foreach ($module in @('Assessment','Health','StorageHealth','Performance','ProcessTrace','Gaming','Transactions','Interface','Maintenance','Drivers','Battery','ReportExport','PdfReport','History','AutomaticMaintenance','PowerTrial','Verification','Menu')) {
     . (Join-Path $PSScriptRoot ("Modules\{0}.ps1" -f $module))
 }
 
@@ -50,6 +53,8 @@ pcfixer.cmd -Action Battery -Json             Pil kapasitesi, aşınma ve döng�
 pcfixer.cmd -Action History -Json             Önceki bakım sonuçları (en çok 50 kayıt)
 pcfixer.cmd -Action Profile -Json             Donanım, RAM, disk, ağ ve başlangıç profili
 pcfixer.cmd -Action Performance -Json         Gerçek Windows sayaçları
+pcfixer.cmd -Action Gaming -Json              Oyun ayarları, grafik, sıcaklık, sürücü ve kaynak tanısı
+pcfixer.cmd -Action GameBenchmark -ProcessId 1234 -DurationSeconds 45 -Path "oyun.csv" -ReportPath "oyun.json"
 pcfixer.cmd -Action ProcessTrace -ProcessId 1234 -DurationSeconds 30 -IncludeGpu -Json
 pcfixer.cmd -Action Verify -Json                 Standart CMD, testler ve canlı denetim
 pcfixer.cmd -Action Health -EventDays 14 -Json   Güvenlik ve olay eğilimleri
@@ -83,13 +88,13 @@ function Get-PCFixerRequiredPath {
 function Invoke-PCFixerAction {
     param([string]$Name, [switch]$FromMenu)
     if ($Json -and $Name -notin @('Profile','Hardware','Memory','Disk','Network','Startup',
-        'Performance','Targets','Frames','Compare','CleanupPreview','Status','Health','StorageHealth','FullAudit','ProcessTrace','Verify','Drivers','Battery','History')) {
+        'Performance','Gaming','GameBenchmark','Targets','Frames','Compare','CleanupPreview','Status','Health','StorageHealth','FullAudit','ProcessTrace','Verify','Drivers','Battery','History')) {
         throw 'Bu işlem için JSON çıktı desteklenmiyor.'
     }
     switch ($Name) {
         'Help' { Show-PCFixerHelp }
         'AutoMaintenance' {
-            $report = Invoke-PCFixerAutomaticMaintenance -EventDays $EventDays -ProbeGateway:$ProbeGateway
+            $report = Invoke-PCFixerAutomaticMaintenance -EventDays $EventDays -ProbeGateway:$ProbeGateway -PowerTrialManifest $Manifest
             Write-PCFixerAutomaticReport $report
             Add-PCFixerReportTrend $report
             Save-PCFixerMaintenanceOutputs -Report $report -ReportPath $ReportPath -NoPdf:$NoPdf
@@ -155,6 +160,49 @@ function Invoke-PCFixerAction {
             if (-not $Json) { Write-PCFixerProgress 100 'Sayaç örnekleri alındı.' }
             Write-PCFixerReport $result -Json:$Json
         }
+        'Gaming' {
+            if (-not $Json) { Write-PCFixerProgress 0 'Donanım ve oyun sayaçları okunuyor.' }
+            $gamingProfile = [pscustomobject]@{ Hardware = Get-PCFixerHardware }
+            $live = Get-PCFixerSystemPerformance -Gaming -Samples 5
+            if (-not $Json) { Write-PCFixerProgress 55 'Grafik uyumluluğu, sıcaklık ve olaylar inceleniyor.' }
+            $gamingAudit = Get-PCFixerGamingAudit -Compatibility $compatibility -Profile $gamingProfile -Performance $live -EventDays $EventDays -DpcPath $DpcPath
+            if ($ReportPath) { Export-PCFixerGamingJson -Report $gamingAudit -Path $ReportPath }
+            if ($Json) { Write-PCFixerReport $gamingAudit -Json }
+            else {
+                Write-PCFixerProgress 100 'Oyun tanısı hazır.'
+                Write-PCFixerGamingAudit $gamingAudit
+            }
+        }
+        'GameBenchmark' {
+            $targetId = $ProcessId
+            $framePath = $Path
+            $outputPath = $ReportPath
+            $seconds = $DurationSeconds
+            if (-not $durationSpecified) { $seconds = 45 }
+            if ($FromMenu) {
+                if (-not [int]::TryParse((Read-Host 'Çalışan oyunun işlem kimliği (PID)'), [ref]$targetId)) { throw 'Sayısal bir PID girin.' }
+                $framePath = Read-Host 'PresentMon tarafından oluşturulacak yeni CSV dosyası'
+                $outputPath = Read-Host 'Kaydedilecek yeni JSON dosyası (isteğe bağlı)'
+            }
+            if ($targetId -lt 1) { throw 'Oyun süreci için -ProcessId kullanın.' }
+            $framePath = Get-PCFixerRequiredPath $framePath 'Yeni CSV yolu için -Path kullanın.'
+            if ($outputPath) {
+                $outputPath = Resolve-PCFixerLocalDataFile -Path $outputPath -Extension '.json' -AllowMissingLeaf
+                if ([IO.File]::Exists($outputPath)) { throw 'Rapor için kullanılmayan yeni bir JSON yolu seçin.' }
+            }
+            $stageProgress = if (-not $Json) { { param($Percent,$Stage) Write-PCFixerProgress $Percent $Stage } }
+            $benchmark = Invoke-PCFixerGamingBenchmark -TargetId $targetId -FramePath $framePath -SwapChain $SwapChain -Seconds $seconds -Progress $stageProgress -MeasurementsPath $MeasurementsPath
+            if ($outputPath) { Export-PCFixerGamingJson -Report $benchmark -Path $outputPath }
+            if ($Json) { Write-PCFixerReport $benchmark -Json }
+            else {
+                Write-PCFixerReport $benchmark.Frame
+                $benchmark.Summary | Format-Table -AutoSize | Out-Host
+                $benchmark.ResourceSignals | Format-Table -AutoSize | Out-Host
+                $benchmark.LongFrameContext | Select-Object OffsetSeconds,FrameTimeMs,@{n='HasNearbySample';e={$null -ne $_.NearbySample}} | Format-Table -AutoSize | Out-Host
+                $benchmark.ExternalMeasurements | Format-Table -AutoSize | Out-Host
+                Write-Host 'Sayaç ve sıcaklık ayrıntılarını JSON raporunda inceleyebilirsiniz.'
+            }
+        }
         'Verify' {
             $stageProgress = $null
             if (-not $Json) { $stageProgress = { param($Percent,$Stage) Write-PCFixerProgress $Percent $Stage } }
@@ -207,13 +255,14 @@ function Invoke-PCFixerAction {
                 if (-not $Json) { Write-PCFixerProgress 0 'Kare kayıtları ve ölçüm koşulları doğrulanıyor.' }
                 $options = Get-PCFixerComparisonOptions -Manifest $source
                 $comparison = Compare-PCFixerFrameCsv @options
+                if ($ReportPath) { Export-PCFixerGamingJson -Report $comparison -Path $ReportPath }
                 if ($Json) { Write-PCFixerReport $comparison -Json }
                 else {
                     Write-PCFixerProgress 100 'Önce ve sonra ölçümleri hesaplandı.'
                     Show-PCFixerComparison $comparison
                 }
             }
-            else { Write-PCFixerReport (Invoke-PCFixerPowerTrial -Manifest $source) }
+            else { Write-PCFixerReport (Invoke-PCFixerPowerTrial -Manifest $source -ComparisonPath $ReportPath) }
         }
         'CleanupPreview' { Write-PCFixerReport (Get-PCFixerCleanupPreview) -Json:$Json }
         { $_ -in @('Status','Recover','Undo','Cleanup') } {
@@ -299,9 +348,9 @@ function Show-PCFixerMenu {
                 continue mainMenuLoop
             }
             '1' {
-                Write-Host 'Otomatik bakım başladı. Güvenli durdurma için 0 tuşuna basabilirsiniz.' -ForegroundColor Cyan
+                Write-Host 'Oyun tanısı ve bakım başladı. Güvenli durdurma için 0 tuşuna basabilirsiniz.' -ForegroundColor Cyan
                 try {
-                    $report = Invoke-PCFixerAutomaticMaintenance -EventDays $EventDays -ProbeGateway:$ProbeGateway -StopRequested ${function:Test-PCFixerMaintenanceStopKey}
+                    $report = Invoke-PCFixerAutomaticMaintenance -EventDays $EventDays -ProbeGateway:$ProbeGateway -StopRequested ${function:Test-PCFixerMaintenanceStopKey} -PowerTrialManifest $Manifest
                     Write-PCFixerAutomaticReport $report
                     Add-PCFixerReportTrend $report
                     Save-PCFixerMaintenanceOutputs -Report $report -ReportPath $ReportPath -NoPdf:$NoPdf

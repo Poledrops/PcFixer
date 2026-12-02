@@ -15,11 +15,15 @@
 }
 
 function Read-PCFixerTrialKey {
-    param([Diagnostics.Stopwatch]$Watch, [int]$LimitSeconds, [ConsoleKey[]]$Allowed)
+    param([Diagnostics.Stopwatch]$Watch, [int]$LimitSeconds, [ConsoleKey[]]$Allowed, [scriptblock]$OnStop)
     while ($Watch.Elapsed.TotalSeconds -lt $LimitSeconds) {
         if ([System.Windows.Forms.SystemInformation]::PowerStatus.PowerLineStatus -ne 'Online') { return [ConsoleKey]::Escape }
         if ([Console]::KeyAvailable) {
             $pressed = [Console]::ReadKey($true)
+            if ($pressed.KeyChar -eq '0') {
+                if ($OnStop) { $null = & $OnStop }
+                return [ConsoleKey]::Escape
+            }
             if ($pressed.Key -eq 'C' -and ($pressed.Modifiers -band [ConsoleModifiers]::Control)) { return [ConsoleKey]::Escape }
             $key = $pressed.Key
             if ($Allowed -contains $key) { return $key }
@@ -81,7 +85,7 @@ function Read-PCFixerVerifiedTrialCaptures {
 }
 
 function Invoke-PCFixerPowerTrial {
-    param([string]$Manifest)
+    param([string]$Manifest, [scriptblock]$OnStop, [string]$ComparisonPath)
     Assert-PCFixerWritableSession
     if ([Console]::IsInputRedirected) { throw 'Güç denemesi etkileşimli bir CMD oturumu gerektirir.' }
     $null = [Console]::KeyAvailable
@@ -89,6 +93,10 @@ function Invoke-PCFixerPowerTrial {
     if ($options.BeforePath.Count -ne 3 -or $options.AfterPath.Count -ne 3 -or
         -not $options['Application'] -or $options['Format'] -ne 'PresentMon' -or $options['Metric'] -ne 'Presented') {
         throw 'Deneme için 3 önce ve 3 sonra yolu, Application, Format=PresentMon ve Metric=Presented gerekir.'
+    }
+    if (@($options['BeforeTelemetryPath'] | Where-Object { $_ }).Count -ne 3 -or
+        @($options['AfterTelemetryPath'] | Where-Object { $_ }).Count -ne 3) {
+        throw 'Güç denemesi için BeforeTelemetryPath ve AfterTelemetryPath alanlarında üçer GameBenchmark raporu gerekir.'
     }
     $seconds = Assert-PCFixerFrameContexts -BeforeContext $options.BeforeContext -AfterContext $options.AfterContext
     if ($seconds -lt 30 -or $seconds -gt 120) {
@@ -110,6 +118,15 @@ function Invoke-PCFixerPowerTrial {
         $null = Resolve-PCFixerLocalDataFile -Path $path -Extension '.csv' -AllowMissingLeaf
         if (Test-Path -LiteralPath $path) { throw 'Sonra kayıtları önceden var olmamalıdır.' }
     }
+    $options.AfterTelemetryPath = @(foreach ($path in $options.AfterTelemetryPath) {
+        $local = Resolve-PCFixerLocalDataFile -Path $path -Extension '.json' -AllowMissingLeaf
+        if ([IO.File]::Exists($local) -or -not $paths.Add($local)) { throw 'Sonra sayaç raporları için farklı, henüz oluşturulmamış JSON yolları gerekir.' }
+        $local
+    })
+    if ($ComparisonPath) {
+        $ComparisonPath = Resolve-PCFixerLocalDataFile -Path $ComparisonPath -Extension '.json' -AllowMissingLeaf
+        if ([IO.File]::Exists($ComparisonPath) -or -not $paths.Add($ComparisonPath)) { throw 'Karşılaştırma raporu için kullanılmayan yeni bir JSON yolu seçin.' }
+    }
     $beforeSelector = @{ Format = 'PresentMon'; Metric = 'Presented'; Application = $options.Application }
     $afterSelector = $beforeSelector.Clone()
     if ($options.ContainsKey('BeforeProcessId')) { $beforeSelector.ProcessId = $options.BeforeProcessId }
@@ -125,6 +142,17 @@ function Invoke-PCFixerPowerTrial {
             [Math]::Abs($_.MeasuredSeconds - $seconds) -gt 0.05 * $seconds
         }).Count -gt 0) { throw 'Başlangıç kayıtları deneme kanıt eşiğini karşılamıyor.' }
     $step = Get-PCFixerPowerTrialPlan
+    $baselineTelemetry = @(Read-PCFixerGamingTelemetry $options.BeforeTelemetryPath $baseline $windowsBuild -RequiredPowerPlan $step.Before)
+    if ((Get-PCFixerBenchmarkThermalState $baselineTelemetry) -eq 'LimitObserved') {
+        throw 'Başlangıç kayıtlarında GPU sıcaklık kısıtlaması görüldü.'
+    }
+    foreach ($run in $baselineTelemetry) {
+        foreach ($metric in @('CpuPercent','GpuBusiestEnginePercent','AvailableRamMiB','DiskBytesPerSecond')) {
+            if (@($run.Summary | Where-Object { $_.Metric -ceq $metric -and $_.Samples -ge 2 }).Count -ne 1) {
+                throw 'Başlangıç raporlarında CPU, GPU, RAM veya disk sayaçları yetersiz.'
+            }
+        }
+    }
 
     Write-Host 'Risk: Dengeli plan enerji tüketimini artırabilir. Süre dolarsa Güç Tasarrufu geri yüklenir.' -ForegroundColor Yellow
     Write-Host 'Aynı oyun, rota, çözünürlük ve ayarları kullanın. Oyunu ve kayıt aracını ayrı bir normal oturumda çalıştırın.'
@@ -132,27 +160,38 @@ function Invoke-PCFixerPowerTrial {
 
     $verify = {
             $startedAt = [DateTime]::UtcNow
+            $startedQpc = [Diagnostics.Stopwatch]::GetTimestamp()
             $timer = [Diagnostics.Stopwatch]::StartNew()
-            $limit = [int][Math]::Ceiling(3 * $seconds + 90)
+            $limit = [int][Math]::Ceiling(3 * ($seconds + 15) + 90)
             $ready = @()
+            $readyReports = @()
             Write-PCFixerProgress 35 "Dengeli plan etkin. Kayıtları tamamlamak için $limit saniyeniz var."
             foreach ($path in $options.AfterPath) { Write-Host ("Kayıt hedefi {0}" -f $path) }
-            Write-Host 'Üç dosya hazır olduğunda Enter. Geri almak için Esc.'
+            foreach ($path in $options.AfterTelemetryPath) { Write-Host ("Sayaç raporu hedefi {0}" -f $path) }
+            Write-Host 'Üç CSV ve üç GameBenchmark JSON raporu hazır olduğunda Enter. Geri almak için Esc veya 0.'
             while ($timer.Elapsed.TotalSeconds -lt $limit) {
-                if ((Read-PCFixerTrialKey -Watch $timer -LimitSeconds $limit -Allowed @('Enter','Escape')) -eq 'Escape') { return $false }
+                if ((Read-PCFixerTrialKey -Watch $timer -LimitSeconds $limit -Allowed @('Enter','Escape') -OnStop $OnStop) -eq 'Escape') { return $false }
                 $acceptedSeconds = $timer.Elapsed.TotalSeconds
                 $acceptedAt = [DateTime]::UtcNow
+                $acceptedQpc = [Diagnostics.Stopwatch]::GetTimestamp()
                 $ready = @(foreach ($path in $options.AfterPath) {
                     $local = Resolve-PCFixerLocalDataFile -Path $path -Extension '.csv' -AllowMissingLeaf
                     if ([IO.File]::Exists($local)) { $local }
                 })
-                if ($ready.Count -eq 3) { break }
-                Write-Host 'Henüz üç dosya bulunamadı. Kayıtları tamamladığınızda Enter.'
+                $readyReports = @($options.AfterTelemetryPath | Where-Object { [IO.File]::Exists($_) })
+                if ($ready.Count -eq 3 -and $readyReports.Count -eq 3) { break }
+                Write-Host 'Kayıt ve sayaç dosyaları tamamlandığında Enter.'
             }
-            if ($ready.Count -ne 3 -or $acceptedSeconds -ge $limit) { return $false }
+            if ($ready.Count -ne 3 -or $readyReports.Count -ne 3 -or $acceptedSeconds -ge $limit) { return $false }
             $post = @(Read-PCFixerVerifiedTrialCaptures -Paths $ready -Selector $afterSelector -StartedAt $startedAt -AcceptedAt $acceptedAt -AcceptedSeconds $acceptedSeconds)
+            if (@($post | Where-Object { $_.TimestampColumn -ne 'TimeInQPC' -or $_.FirstPresentQpc -lt $startedQpc -or $_.LastPresentQpc -gt $acceptedQpc }).Count) {
+                throw 'Sonraki kare zaman damgaları etkin güç denemesinin dışına çıkıyor.'
+            }
+            $candidateTelemetry = @(Read-PCFixerGamingTelemetry $options.AfterTelemetryPath $post $windowsBuild -NotBefore $startedAt -RequiredPowerPlan $step.After)
             $comparison = Compare-PCFixerFrameMeasurements -Before $baseline -After $post -BeforeContext $options.BeforeContext -AfterContext $options.AfterContext
+            Add-PCFixerGamingTelemetryComparison $comparison $baselineTelemetry $candidateTelemetry
             Show-PCFixerComparison $comparison
+            if ($ComparisonPath) { Export-PCFixerGamingJson -Report $comparison -Path $ComparisonPath }
             if (-not $comparison.EvidencePassed -or $timer.Elapsed.TotalSeconds -ge $limit -or
                 (Get-PcfActivePowerPlan) -ne $step.After -or (Get-PCFixerPowerAssessment).PowerLineStatus -ne 'Online') {
                 return $false
@@ -160,13 +199,14 @@ function Invoke-PCFixerPowerTrial {
             for ($queued = 0; [Console]::KeyAvailable; $queued++) {
                 if ($queued -ge 64) { return $false }
                 $key = [Console]::ReadKey($true)
-                if ($key.Key -eq 'Escape' -or ($key.Key -eq 'C' -and ($key.Modifiers -band [ConsoleModifiers]::Control))) {
+                if ($key.KeyChar -eq '0' -and $OnStop) { $null = & $OnStop }
+                if ($key.KeyChar -eq '0' -or $key.Key -eq 'Escape' -or ($key.Key -eq 'C' -and ($key.Modifiers -band [ConsoleModifiers]::Control))) {
                     return $false
                 }
             }
             Write-Host 'Dengeli planı saklamak için 20 saniye içinde K tuşuna basın. Esc önceki planı geri yükler.'
             $decision = [Diagnostics.Stopwatch]::StartNew()
-            return (Read-PCFixerTrialKey -Watch $decision -LimitSeconds 20 -Allowed @('K','Escape')) -eq 'K' -and
+            return (Read-PCFixerTrialKey -Watch $decision -LimitSeconds 20 -Allowed @('K','Escape') -OnStop $OnStop) -eq 'K' -and
                 (Get-PcfActivePowerPlan) -eq $step.After -and (Get-PCFixerPowerAssessment).PowerLineStatus -eq 'Online'
     }
 
