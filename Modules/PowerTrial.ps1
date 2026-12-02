@@ -3,9 +3,10 @@
     if ($hardware.FormFactor -notin @('Desktop','Workstation') -or $hardware.Power.PowerLineStatus -ne 'Online') {
         throw 'Güç denemesi, priz gücü doğrulanmış bir masaüstü veya iş istasyonu gerektirir.'
     }
-    $source = 'a1841308-3541-4fab-bc81-f71556f20b4a'
+    $source = Get-PcfActivePowerPlan
+    $supportedSources = @('a1841308-3541-4fab-bc81-f71556f20b4a','8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c')
     $target = '381b4222-f694-41f0-9685-ff5bb260df2e'
-    if ((Get-PcfActivePowerPlan) -ne $source) { throw 'Desteklenen deneme, Güç Tasarrufu planından Dengeli plana geçiştir.' }
+    if ($source -notin $supportedSources) { throw 'Deneme, Güç Tasarrufu veya Yüksek Performans planından Dengeli plana geçişi destekler.' }
     $powercfg = Join-Path ([Environment]::SystemDirectory) 'powercfg.exe'
     $available = & $powercfg /list
     if ($LASTEXITCODE -ne 0 -or ($available -join ' ') -notmatch [regex]::Escape($target)) {
@@ -180,7 +181,7 @@ function Invoke-PCFixerPowerTrial {
         }
     }
 
-    Write-Host 'Risk: Dengeli plan enerji tüketimini artırabilir. Süre dolarsa Güç Tasarrufu geri yüklenir.' -ForegroundColor Yellow
+    Write-Host 'Dengeli plan güç tüketimini ve frekans davranışını değiştirebilir. Süre dolarsa başlangıç planı geri yüklenir.' -ForegroundColor Yellow
     Write-Host 'Aynı oyun, rota, çözünürlük ve ayarları kullanın. Oyunu ve kayıt aracını ayrı bir normal oturumda çalıştırın.'
     if (-not (Read-PCFixerConfirmation 'Geri yükleme noktası oluşturup süreli denemeyi başlatmak ister misiniz?' -OnStop $OnStop)) { return }
 
@@ -246,7 +247,7 @@ function Invoke-PCFixerPowerTrial {
             Initialize-PCFixerLogCompression -PrivateDirectory $Store.Root
             $null = Get-PCFixerPowerTrialPlan
             Write-PCFixerProgress 20 'Geri yükleme noktası ve özgün güç planı doğrulanıyor.'
-            Invoke-PcfTransaction $Store -Description 'Güç Tasarrufu planından Dengeli profile deneme' -Steps @($step) -Preflight ${function:Assert-PCFixerNewChangePreflight} -Verify $verify
+            Invoke-PcfTransaction $Store -Description 'Dengeli güç planı oyun performansı denemesi' -Steps @($step) -Preflight ${function:Assert-PCFixerNewChangePreflight} -Verify $verify
             Write-PCFixerProgress 100 'Ölçüm eşiği ve kullanıcı onayı doğrulandı. İşlem günlüğü saklandı.'
         }
     }

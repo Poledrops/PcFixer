@@ -52,6 +52,8 @@ try {
     Assert-FrameTest ($measured.TimestampValidated -and $measured.FrameIntervals -eq 4) 'Presented intervals and timestamps must match one selected target.'
     Assert-FrameTest ([math]::Abs($measured.AverageFps - 40.0) -lt 0.001) 'Average FPS must use total elapsed frame time.'
     Assert-FrameTest ($measured.OnePercentLowFps -eq 25.0 -and $measured.P95FrameTimeMs -eq 40.0 -and $measured.P99FrameTimeMs -eq 40.0) 'Low FPS and tail frame time formulas are incorrect.'
+    Assert-FrameTest ($measured.Pacing.MedianFrameTimeMs -eq 20.0 -and $measured.Pacing.P95AdjacentFrameChangeMs -eq 20.0 -and
+        $measured.Pacing.RelativeHitchCount -eq 1 -and $null -eq $measured.Pacing.DroppedPercent) 'Adjacent changes and relative hitches must use the original frame sequence.'
     $display = Measure-PCFixerFrameCsv -Path $mixedPath -Metric Displayed -ProcessId 100
     Assert-FrameTest ($display.FrameIntervals -eq 2 -and $display.MissingDisplayIntervals -eq 2 -and $display.MeanFrameTimeMs -eq 30.0) 'Displayed samples must ignore unavailable intervals and skip the first boundary interval.'
 
@@ -64,9 +66,9 @@ try {
 
     $oldInputPath = Join-Path $fixtureRoot 'old-input.csv'
     $newInputPath = Join-Path $fixtureRoot 'new-input.csv'
-    $inputHeader = 'Application,ProcessID,SwapChainAddress,TimeInMs,MsBetweenPresents,MsClickToPhotonLatency,MsPCLatency'
-    $oldInputRows = @($inputHeader) + @(0..25 | ForEach-Object { 'Game.exe,1,0x1,{0},10,20,4' -f ($_ * 10) })
-    $newInputRows = @($inputHeader) + @(0..25 | ForEach-Object { 'Game.exe,2,0x2,{0},9,18,2' -f ($_ * 9) })
+    $inputHeader = 'Application,ProcessID,SwapChainAddress,TimeInMs,MsBetweenPresents,MsClickToPhotonLatency,MsPCLatency,MsUntilRenderComplete,Dropped'
+    $oldInputRows = @($inputHeader) + @(0..25 | ForEach-Object { 'Game.exe,1,0x1,{0},10,20,4,4,0' -f ($_ * 10) })
+    $newInputRows = @($inputHeader) + @(0..25 | ForEach-Object { 'Game.exe,2,0x2,{0},9,18,2,7,{1}' -f ($_ * 9), ($_ % 2) })
     [IO.File]::WriteAllLines($oldInputPath, [string[]]$oldInputRows)
     [IO.File]::WriteAllLines($newInputPath, [string[]]$newInputRows)
     $oldInput = Measure-PCFixerFrameCsv -Path $oldInputPath
@@ -90,6 +92,7 @@ try {
     $context = @{ Scenario = 'Replay'; GraphicsSettings = '1080p High'; Hardware = 'Test PC'; Driver = 'Test Driver'; WindowsBuild = '22631'; GameVersion = '1.0'; CaptureTool = 'Test fixture 1.0'; BenchmarkDurationSeconds = 30 }
     $inputComparison = Compare-PCFixerFrameMeasurements -Before @($oldInput) -After @($newInput) -BeforeContext $context -AfterContext $context
     Assert-FrameTest ($inputComparison.InputLatency.ClickToPhoton.DeltaP95Ms -eq -2 -and $null -eq $inputComparison.InputLatency.AllInputToPhoton) 'Matched direct input-to-photon samples should compare independently from frame rates.'
+    Assert-FrameTest ($inputComparison.RenderLatency.PresentToRenderComplete.DeltaP95Ms -eq 3 -and $newInput.Pacing.DroppedPercent -eq 50) 'Render completion latency and dropped presentations must retain their native units.'
     $compared = Compare-PCFixerFrameCsv -BeforePath $beforePaths -AfterPath $afterPaths -BeforeContext $context -AfterContext $context
     Assert-FrameTest ($compared.EvidencePassed -and $compared.Before.RunCount -eq 3 -and $compared.After.RunCount -eq 3) 'Consistent repeated improvement should pass the evidence gate.'
     foreach ($run in $compared.BeforeRuns) { $run.InputLatency.ClickToPhoton = $oldInput.InputLatency.ClickToPhoton }
@@ -99,6 +102,16 @@ try {
     $latencyRegression = Compare-PCFixerFrameMeasurements -Before $compared.BeforeRuns -After $compared.AfterRuns -BeforeContext $context -AfterContext $context
     Assert-FrameTest (-not $latencyRegression.EvidencePassed -and $latencyRegression.MeasuredLatencyRegressions -contains 'ClickToPhoton') 'Reliable latency regression must block statistical FPS approval.'
     foreach ($run in (@($compared.BeforeRuns) + @($compared.AfterRuns))) { $run.InputLatency.ClickToPhoton = $null }
+    foreach ($run in $compared.BeforeRuns) { $run.RenderLatency = $oldInput.RenderLatency }
+    foreach ($run in $compared.AfterRuns) { $run.RenderLatency = $newInput.RenderLatency }
+    $renderRegression = Compare-PCFixerFrameMeasurements -Before $compared.BeforeRuns -After $compared.AfterRuns -BeforeContext $context -AfterContext $context
+    Assert-FrameTest (-not $renderRegression.EvidencePassed -and $renderRegression.MeasuredLatencyRegressions -contains 'PresentToRenderComplete') 'Render latency regression must block an FPS gain.'
+    foreach ($run in (@($compared.BeforeRuns) + @($compared.AfterRuns))) { $run.RenderLatency.PresentToRenderComplete = $null }
+    foreach ($run in $compared.BeforeRuns) { $run.Pacing.DroppedPercent = 0 }
+    foreach ($run in $compared.AfterRuns) { $run.Pacing.DroppedPercent = 2 }
+    $pacingRegression = Compare-PCFixerFrameMeasurements -Before $compared.BeforeRuns -After $compared.AfterRuns -BeforeContext $context -AfterContext $context
+    Assert-FrameTest (-not $pacingRegression.EvidencePassed -and ($pacingRegression.Pacing | Where-Object Metric -eq 'DroppedPercent').Regression) 'Dropped presentations must block an FPS gain independently of duration percentiles.'
+    foreach ($run in (@($compared.BeforeRuns) + @($compared.AfterRuns))) { $run.Pacing.DroppedPercent = $null }
     Assert-FrameTest ([math]::Abs($compared.Before.MeanFrameTimeMs - 10.22) -lt 0.00001 -and $compared.Deltas.AverageFps -gt 0) 'Group metrics must report medians and signed deltas.'
     $single = Compare-PCFixerFrameMeasurements -Before @($compared.BeforeRuns[0]) -After @($compared.AfterRuns[0]) -BeforeContext $context -AfterContext $context
     Assert-FrameTest (-not $single.EvidencePassed -and $single.Deltas.AverageFps -gt 0) 'A single comparison can report observed change but must not pass the gate.'

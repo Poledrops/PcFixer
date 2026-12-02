@@ -122,7 +122,7 @@ function Get-PCFixerSystemPerformance {
 function Resolve-PCFixerLocalDataFile {
     param(
         [Parameter(Mandatory)][string]$Path,
-        [Parameter(Mandatory)][ValidateSet('.csv','.json')][string]$Extension,
+        [Parameter(Mandatory)][ValidateSet('.csv','.json','.exe')][string]$Extension,
         [switch]$AllowRemovable,
         [switch]$AllowMissingLeaf
     )
@@ -255,6 +255,8 @@ function Get-PCFixerFrameCsvCore {
                 ClickToPhoton = @('MsClickToPhotonLatency', 'ClickToPhotonLatency')
                 AllInputToPhoton = @('MsAllInputToPhotonLatency', 'AllInputToPhotonLatency')
                 PcInputToDisplaySubmission = @('MsPCLatency')
+                PresentToRenderComplete = @('MsUntilRenderComplete', 'MsRenderPresentLatency')
+                PresentToDisplay = @('MsUntilDisplayed')
             }
             foreach ($name in $latencyOptions.Keys) {
                 $column = $latencyOptions[$name] | Where-Object { $columns.ContainsKey($_) } | Select-Object -First 1
@@ -282,6 +284,11 @@ function Get-PCFixerFrameCsvCore {
 
         $targets = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
         $intervals = [System.Collections.Generic.List[double]]::new()
+        $intervalChanges = [System.Collections.Generic.List[double]]::new()
+        $dropFlags = 0
+        $dropped = 0
+        $over50Ms = 0
+        $over100Ms = 0
         $rows = 0
         $selectedRows = 0
         $missing = 0
@@ -325,6 +332,11 @@ function Get-PCFixerFrameCsvCore {
             if ($ListTargets) { continue }
             if ($targets.Count -gt 1) { throw 'Birden çok oyun işlemi veya görüntü zinciri var. Önce CSV hedeflerini listeleyip tek bir hedef seçin.' }
             $selectedRows++
+            if ($Format -eq 'PresentMon' -and $columns.ContainsKey('Dropped')) {
+                $dropFlag = $fields[$columns['Dropped']]
+                if ($dropFlag -in @('0','1')) { $dropFlags++ }
+                if ($dropFlag -eq '1') { $dropped++ }
+            }
             if ($Format -eq 'PresentMon' -and $columns.ContainsKey('PresentMode')) {
                 $mode = $fields[$columns['PresentMode']]
                 if ($mode -match '\A[A-Za-z0-9: _-]{1,64}\z') {
@@ -391,6 +403,9 @@ function Get-PCFixerFrameCsvCore {
                     if ($spikes[$i].FrameTimeMs -lt $spikes[$weakestSpike].FrameTimeMs) { $weakestSpike = $i }
                 }
             }
+            if ($intervals.Count) { $intervalChanges.Add([Math]::Abs($ms - $intervals[$intervals.Count - 1])) }
+            if ($ms -ge 50) { $over50Ms++ }
+            if ($ms -ge 100) { $over100Ms++ }
             $intervals.Add($ms)
         }
 
@@ -413,9 +428,17 @@ function Get-PCFixerFrameCsvCore {
         $slowestSum = 0.0
         for ($index = $count - $slowestCount; $index -lt $count; $index++) { $slowestSum += $values[$index] }
         $latency = [ordered]@{ ClickToPhoton = $null; AllInputToPhoton = $null; PcInputToDisplaySubmission = $null }
+        $renderLatency = [ordered]@{ PresentToRenderComplete = $null; PresentToDisplay = $null }
         foreach ($name in $latencyColumns.Keys) {
-            $latency[$name] = Get-PCFixerFrameLatencySummary $latencyColumns[$name] $latencySamples[$name]
+            $summary = Get-PCFixerFrameLatencySummary $latencyColumns[$name] $latencySamples[$name]
+            if ($latency.Contains($name)) { $latency[$name] = $summary }
+            else { $renderLatency[$name] = $summary }
         }
+        $intervalChanges.Sort()
+        $medianMs = ($values[[int][Math]::Floor(($count - 1) / 2.0)] + $values[[int][Math]::Ceiling(($count - 1) / 2.0)]) / 2.0
+        $relativeThresholdMs = [Math]::Max(2 * $medianMs, $medianMs + 4)
+        $relativeHitches = 0
+        for ($index = $count - 1; $index -ge 0 -and $values[$index] -ge $relativeThresholdMs; $index--) { $relativeHitches++ }
 
         [pscustomobject]@{
             Application = $selection.Application
@@ -436,7 +459,17 @@ function Get-PCFixerFrameCsvCore {
             P99FrameTimeMs = $values[[int][math]::Ceiling($count * 0.99) - 1]
             P999FrameTimeMs = $(if ($count -ge 1000) { $values[[int][math]::Ceiling($count * 0.999) - 1] })
             LongestFrameTimeMs = $values[$count - 1]
+            Pacing = [pscustomobject]@{
+                MedianFrameTimeMs = $medianMs
+                P95AdjacentFrameChangeMs = $intervalChanges[[int][Math]::Ceiling(0.95 * $intervalChanges.Count) - 1]
+                RelativeHitchThresholdMs = $relativeThresholdMs
+                RelativeHitchCount = $relativeHitches
+                AtLeast50MsPerMinute = 60000.0 * $over50Ms / $sum
+                AtLeast100MsPerMinute = 60000.0 * $over100Ms / $sum
+                DroppedPercent = $(if ($dropFlags -eq $selectedRows) { 100.0 * $dropped / $dropFlags })
+            }
             InputLatency = [pscustomobject]$latency
+            RenderLatency = [pscustomobject]$renderLatency
             TimestampValidated = [bool]$timestampColumn
             TimestampColumn = $timestampColumn
             FirstPresentQpc = $(if ($isQpc) { [long]$firstTimestamp })
@@ -491,13 +524,14 @@ function Get-PCFixerFrameGroupSummary {
     [pscustomobject]$summary
 }
 
-function Compare-PCFixerFrameInputLatency {
-    param([object[]]$Before, [object[]]$After)
+function Compare-PCFixerFrameLatency {
+    param([object[]]$Before, [object[]]$After, [string]$Category, [string[]]$Names)
 
-    $comparison = [ordered]@{ ClickToPhoton = $null; AllInputToPhoton = $null; PcInputToDisplaySubmission = $null }
-    foreach ($name in @('ClickToPhoton', 'AllInputToPhoton', 'PcInputToDisplaySubmission')) {
-        $beforeRuns = @($Before | ForEach-Object { if ($_.PSObject.Properties['InputLatency'] -and $_.InputLatency.PSObject.Properties[$name]) { $_.InputLatency.$name } })
-        $afterRuns = @($After | ForEach-Object { if ($_.PSObject.Properties['InputLatency'] -and $_.InputLatency.PSObject.Properties[$name]) { $_.InputLatency.$name } })
+    $comparison = [ordered]@{}
+    foreach ($name in $Names) {
+        $comparison[$name] = $null
+        $beforeRuns = @($Before | ForEach-Object { if ($_.${Category}) { $_.${Category}.$name } })
+        $afterRuns = @($After | ForEach-Object { if ($_.${Category}) { $_.${Category}.$name } })
         $measurements = @($beforeRuns + $afterRuns | Where-Object { $null -ne $_ })
         if ($measurements.Count -ne ($Before.Count + $After.Count) -or
             @($measurements | Where-Object { $_.SampleCount -lt 20 }).Count -gt 0 -or
@@ -598,28 +632,31 @@ function Compare-PCFixerFrameMeasurements {
     } elseif ($first.Format -eq 'PresentMon' -and $first.Metric -eq 'Presented' -and @($all | Where-Object { -not $_.TimestampValidated }).Count -gt 0) {
         $reason = 'Sunulan karelerin sürekliliğini doğrulamak için TimeInSeconds, TimeInMs veya yerel TimeInQPC sütunu gerekir.'
     } else {
-        $fpsImproved = $false
+        $improved = $false
         $regression = $false
         foreach ($property in $metrics) {
             $old = $Before | Measure-Object -Property $property -Minimum -Maximum
             $new = $After | Measure-Object -Property $property -Minimum -Maximum
             if ($property -in $fpsMetrics) {
-                if ($property -ne 'PointOnePercentLowFps' -and $new.Minimum -ge $old.Maximum * 1.03) { $fpsImproved = $true }
+                if ($new.Minimum -ge $old.Maximum * 1.03) { $improved = $true }
                 if ($new.Minimum -lt $old.Maximum * 0.995) { $regression = $true }
             } else {
                 if ($new.Maximum -gt $old.Minimum * 1.005) { $regression = $true }
+                if ($property -in @('P99FrameTimeMs','P999FrameTimeMs') -and
+                    $old.Minimum - $new.Maximum -ge [Math]::Max(1.0, 0.10 * $old.Minimum)) { $improved = $true }
             }
         }
         if ($regression) {
             $reason = 'Sonraki ölçümlerin en zayıf sonucu, başlangıç grubunun en iyi sonucuna göre en az bir ölçütte yüzde 0,5 toleransı aştı.'
-        } elseif ($fpsImproved) {
+        } elseif ($improved) {
             $passed = $true
-            $reason = 'Tekrarlı FPS karşılaştırması, yüzde 3 iyileşme ve yüzde 0,5 gerileme toleransı koşullarını karşıladı.'
+            $reason = 'Tekrarlı ölçümler FPS veya uzun kare süresi iyileşme eşiğini ve gerileme toleransını karşıladı.'
         }
     }
 
-    $latency = Compare-PCFixerFrameInputLatency -Before $Before -After $After
-    $latencyRegressions = @(foreach ($field in $latency.PSObject.Properties) {
+    $latency = Compare-PCFixerFrameLatency $Before $After 'InputLatency' @('ClickToPhoton','AllInputToPhoton','PcInputToDisplaySubmission')
+    $renderLatency = Compare-PCFixerFrameLatency $Before $After 'RenderLatency' @('PresentToRenderComplete','PresentToDisplay')
+    $latencyRegressions = @(foreach ($field in (@($latency.PSObject.Properties) + @($renderLatency.PSObject.Properties))) {
         if ($null -eq $field.Value) { continue }
         $value = $field.Value
         if ($value.DeltaMedianMs -gt [Math]::Max(1.0, $value.Before.MedianMs * 0.05) -or
@@ -627,7 +664,19 @@ function Compare-PCFixerFrameMeasurements {
     })
     if ($passed -and $latencyRegressions.Count -gt 0) {
         $passed = $false
-        $reason = 'FPS eşiği geçildi ancak ölçülen giriş gecikmesi toleransı aştı.'
+        $reason = 'Performans eşiği geçildi ancak ölçülen giriş veya görüntüleme gecikmesi toleransı aştı.'
+    }
+
+    $pacing = @(foreach ($key in @('P95AdjacentFrameChangeMs','AtLeast50MsPerMinute','AtLeast100MsPerMinute','DroppedPercent')) {
+        if (@($all | Where-Object { $null -eq $_.Pacing -or $null -eq $_.Pacing.$key }).Count) { continue }
+        $old = (Get-PCFixerFrameGroupSummary -Measurements @($Before.Pacing) -Properties @($key)).$key
+        $new = (Get-PCFixerFrameGroupSummary -Measurements @($After.Pacing) -Properties @($key)).$key
+        $floor = if ($key -eq 'DroppedPercent') { 0.5 } elseif ($key -eq 'P95AdjacentFrameChangeMs') { 0.5 } else { 1.0 }
+        [pscustomobject]@{ Metric = $key; Before = $old; After = $new; Regression = ($new - $old -gt [Math]::Max($floor, $old * 0.10)) }
+    })
+    if ($passed -and @($pacing | Where-Object Regression).Count) {
+        $passed = $false
+        $reason = 'Kare süresi değişkenliği, takılma sıklığı veya ekrana ulaşmayan kare oranı toleransı aştı.'
     }
 
     [pscustomobject]@{
@@ -639,6 +688,8 @@ function Compare-PCFixerFrameMeasurements {
         Deltas = [pscustomobject]$delta
         DeltasPercent = [pscustomobject]$deltaPercent
         InputLatency = $latency
+        RenderLatency = $renderLatency
+        Pacing = $pacing
         MeasuredLatencyRegressions = $latencyRegressions
         BeforeRuns = @($Before)
         AfterRuns = @($After)

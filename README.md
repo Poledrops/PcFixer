@@ -155,7 +155,9 @@ Disk değerlendirmesi, fiziksel ortamı birimle güvenle eşleyebildiğinde SSD/
 
 `Gaming` komutu grafik uyumluluğunu, güç planını, sayfalama dosyasını, süreç ve disk yükünü, DPC/ISR CPU süresini ve kararlılık olaylarını okur. HAGS etkinliği Windows 11 24H2 ve sonrasında WDDM'den sorgulanır. Daha eski sistemlerde Windows grafik ayarları ve varsa kayıtlı tercih gösterilir. DXGI, ekran çıkışı için MPO desteğini, PresentMon ise yakalanan karelerin sunum modunu gösterir. Direct3D varsayılan adaptörde sınanır. Vulkan fiziksel aygıt sorgusu ve Direct3D shader cache yeteneği standart oturumda ölçülür. [WDDM özellik sorguları](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/querying-wddm-feature-support-and-enablement) · [MPO sorgusu](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_3/nf-dxgi1_3-idxgioutput2-supportsoverlays) · [Direct3D shader cache yetenekleri](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_shader_cache_support_flags)
 
-ACPI sıcaklıkları termal bölge verisi olarak gösterilir. CPU paket sensörü erişilemiyorsa alan boş kalır. Uygun NVIDIA sürücüsü, GPU sıcaklığı, bellek ve termal hız sınırlamasını raporlayabilir. Firmware hız kısıtlaması olayı ayrı gösterilir. [NVIDIA SMI](https://docs.nvidia.com/deploy/nvidia-smi/index.html) · [Microsoft işlemci firmware sınırı](https://learn.microsoft.com/en-us/troubleshoot/windows-server/deployment/event-id-37-windows-kernel-processor-power)
+ACPI sıcaklıkları termal bölge verisi olarak gösterilir. CPU paket sensörü erişilemiyorsa alan boş kalır. Uygun NVIDIA sürücüsü sıcaklık, VRAM, grafik ve bellek frekansı, güç tüketimi ve sınır nedenlerini raporlar. Firmware hız kısıtlaması ayrı bir olaydır. [NVIDIA SMI](https://docs.nvidia.com/deploy/nvidia-smi/index.html) · [Microsoft işlemci firmware sınırı](https://learn.microsoft.com/en-us/troubleshoot/windows-server/deployment/event-id-37-windows-kernel-processor-power)
+
+`DxgiTearingSupported` pencere modunda VRR için gerekli DXGI yeteneğini gösterir. Etkin monitörün VRR durumu için Windows Gelişmiş Ekran'a, NVIDIA kartlarda ReBAR durumu için NVIDIA Denetim Masası → Sistem Bilgileri'ne bakın. Game Mode için kayıtlı kullanıcı tercihi, MPO için çıkış yeteneği ve oyun kaydındaki sunum modu raporlanır. [Microsoft DXGI ve VRR](https://learn.microsoft.com/en-us/windows/win32/direct3ddxgi/variable-refresh-rate-displays) · [NVIDIA ReBAR doğrulaması](https://www.nvidia.com/en-us/geforce/news/geforce-rtx-30-series-resizable-bar-support/)
 
 ```cmd
 pcfixer.cmd -Action Gaming -Json
@@ -181,6 +183,14 @@ Komutla başlatılan `AutoMaintenance` işlemi ekran tanısını varsayılan ola
 
 ### Aynı zaman çizelgesinde FPS ve kaynak ölçümü
 
+Standart CMD'de çalışan oyunun PID'sini ve PresentMon konsol uygulamasının tam yolunu verin. `-DurationSeconds` kare kaydı süresidir. `-CaptureDelaySeconds` oyuna dönmek için varsayılan 5 saniyeyi değiştirir. PresentMon için Windows ETW izni gerekir.
+
+```cmd
+pcfixer.cmd -Action GameBenchmark -ProcessId 1234 -PresentMonPath "C:\Araclar\PresentMon.exe" -DurationSeconds 30 -Path "C:\FPS\before-1.csv" -ReportPath "C:\FPS\before-1.json"
+```
+
+Her tekrarda yeni dosya adları kullanın. Çoklu swap chain durumunda saklanan CSV'yi `Targets` ile inceleyin ve sonraki kayda `-SwapChain` ekleyin. Mevcut ayrı pencere akışı da kullanılabilir.
+
 1. Oyunu açın ve Görev Yöneticisi'nden işlem kimliğini alın. Var olmayan bir CSV ve JSON yolu seçin.
 2. İlk CMD penceresinde PCFixer'ı başlatın. Sayaçların başladığı mesajını gördüğünüzde ikinci pencerede PresentMon kaydını başlatın ve oyun rotasını çalıştırın.
 3. CSV tamamlandıktan sonra PCFixer aynı süreç ve swap chain için kare zamanlarını yerel QPC ile Windows sayaçlarına eşler. Çoklu swap chain varsa `Targets` ile hedefi belirleyip sonraki ölçümde `-SwapChain` kullanın. A/B karşılaştırmada PCFixer, her CSV'nin hedefini eşleşen GameBenchmark JSON raporundan seçer. Oyun yeniden başlatıldığında değişen PID veya swap chain için bildirimi düzenlemek gerekmez.
@@ -194,6 +204,23 @@ Kare kaydı bütünüyle sayaç penceresine sığmalı ve en az iki tam sayaç �
 
 WPA'nın DPC/ISR görünümünden tekil olayları dışa aktarın. İncelemek için UTF-8 CSV sütunlarını `Type,Module,DurationMs` olarak adlandırın ve süreyi noktalı milisaniye biçiminde verin. `pcfixer.cmd -Action Gaming -DpcPath "wpa.csv" -Json` komutu sürücü ve olay türüne göre toplam süre, P95 ve en uzun süreyi verir. [WPA DPC ve ISR analizi](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/cpu-analysis)
 
+Kök neden için aynı takılmayı ayrı bir izleme koşusunda yeniden üretin. Yönetici CMD'sinde Windows Performance Recorder ile kısa bir ETW kaydı alıp WPA'da inceleyin. Böylece izleme maliyeti A/B performans kabul koşusundan ayrı kalır. [Microsoft WPR profilleri](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/built-in-recording-profiles)
+
+```cmd
+wpr -start GeneralProfile -start CPU -start DiskIO -start FileIO -start GPU -start Power -filemode
+wpr -stop "C:\FPS\takilma.etl"
+```
+
+| Bulguyu sınamak için | WPA'da inceleyin |
+| --- | --- |
+| Zamanlama ve arka plan yükü | Oyunun iş parçacığı için `CPU Usage (Precise)` içindeki bekleme, hazır bekleme ve onu uyandıran iş parçacığı. Yakın zamanda çalışan süreçleri ve ilgili Görev Zamanlayıcısı olaylarını aynı pencerede karşılaştırın. |
+| DPC/ISR ve sürücü | `DPC/ISR Timeline by Module, Function` içindeki zaman ve modülü, oyunun beklediği çekirdekle karşılaştırın. |
+| Asset streaming ve sayfalama | Dosya yolunu `File I/O`, fiziksel beklemeyi `Disk Usage` ve süreç sayfalarını `Hard Faults` ile eşleyin. |
+| Shader derlemesi | Oyun veya motorun derleme işaretlerini ya da CPU çağrı yığınlarını kontrol edin. İlk ve ısınmış tekrarları ayrı değerlendirin. |
+| GPU ve frekans | GPU kuyrukları, saatler, güç ve sıcaklık örneklerini takılma çevresinde karşılaştırın. |
+
+PCFixer uzun kare yanında bir sayaç örneğinin çakıştığını veya daha önce alındığını gösterir. Sayaçlar inceleme penceresini daraltır. Kesin neden için ilgili ETW, oyun işareti veya sürücü verisini eşleyin. [WPA grafik ve tablo listesi](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/list-of-wpa-graphs)
+
 Oyun içi zaman işaretlerinden ölçülen açılış ve yükleme sürelerini veya haricî donanım ölçerinden alınan fare, klavye ve kontrolcü gecikmelerini `GameBenchmark -MeasurementsPath "ek-olcum.json"` ile ekleyebilirsiniz. Türler `GameLaunch`, `LevelLoad`, `MouseLatency`, `KeyboardLatency` ve `ControllerLatency` değerleridir. Her tür için 2–200 örnek gerekir. Aynı tür ve yöntemi her tekrarda kullanın.
 
 ```json
@@ -205,9 +232,11 @@ Oyun içi zaman işaretlerinden ölçülen açılış ve yükleme sürelerini ve
 - `Presented` sunum aralıklarını, `Displayed` ekrandaki kare aralıklarını, `CpuFrame` CPU kare aralıklarını ölçer. Varsayılan `Presented`'dir. Birden fazla uygulama, süreç veya swap chain varsa önce `Targets` ile hedefi bulun, sonra `Frames` için `-Application`, `-ProcessId` veya `-SwapChain` verin.
 - Nötr CSV başlıkları `Application,ProcessID,SwapChainAddress,PresentedFrameTimeMs` alanlarını kullanır. Diğer ölçütler `DisplayedFrameTimeMs` ve `CpuFrameTimeMs` sütunlarından okunur. Ondalık ayırıcı nokta, birim milisaniyedir. PresentMon zaman doğrulaması `TimeInSeconds`, `TimeInMs` veya aynı bilgisayarda kaydedilen `TimeInQPC` kullanır.
 - Ortalama FPS, geçerli aralık sayısının toplam saniyeye bölümüdür. %1 ve %0,1 Low FPS, sırasıyla en yavaş yüzde 1 ve yüzde 0,1'lik bölümlerin ortalama kare süresinin FPS karşılığıdır. %0,1 Low FPS ve P99,9 için en az 1.000 aralık gerekir.
+- Kare akıcılığı için ardışık kare süreleri arasındaki mutlak farkın P95'i, 50 ve 100 ms üzerindeki karelerin dakika başına oranı ve `Dropped` sütunu sağlanıyorsa ekrana ulaşmayan sunumların yüzdesi raporlanır. Göreli takılma eşiği, medyanın iki katı ile medyan artı 4 ms arasındaki büyük değerdir.
 - Click-to-photon ve all-input-to-photon gecikmesi yalnızca kayıtta bu ölçümler varsa gösterilir. Grup karşılaştırmasında her kayıtta eşleşen sütun ve en az 20 geçerli giriş örneği gerekir. Medyan veya p95 giriş gecikmesi 1 ms ile yüzde 5 eşiğinin büyüğünü aşarsa FPS iyileşmesi kalıcı plan için yeterli sayılmaz.
+- PresentMon kaydında varsa sunumdan GPU işinin tamamlanmasına ve ekrana sunulmasına kadar geçen süreler ayrı gösterilir. Aynı gecikme karşılaştırma eşiği bu ölçümlere de uygulanır.
 - Aynı oyun sürümü, rota, grafik ayarları, çözünürlük, donanım, sürücü, sıcaklık koşulları ve kayıt aracı kullanın. Önce ve sonra için en az üç bağımsız tekrar alın. Her kayıt en az 1000 kare aralığı içermeli ve 30 saniye veya daha uzun planlanan süreye yüzde 5 içinde uymalıdır.
-- **Karar ölçütü:** En zayıf yeni sonuç, en iyi eski sonuca göre en az bir FPS ölçütünde yüzde 3 iyileşmeli ve hiçbir ölçüt yüzde 0,5 gerileme toleransını aşmamalıdır.
+- **Karar ölçütü:** En zayıf yeni sonuç, en iyi eski sonuca göre bir FPS ölçütünde en az yüzde 3 iyileşmeli veya P99/P99,9 kare süresini en az yüzde 10 ve 1 ms düşürmelidir. Temel FPS ve kare süresi ölçütlerinde gerileme toleransı yüzde 0,5'tir. Grup medyanında kare süresi değişkenliği, takılma oranı ve düşen kareler de değerlendirilir.
 
 ### Örnek `ab.json`
 
@@ -251,15 +280,15 @@ Değerleri kendi ölçümlerinize göre doldurun. `Compare` yolları çalışma 
 pcfixer.cmd -Action PowerTrial -Manifest "ab.json"
 ```
 
-Desteklenen priz gücündeki masaüstü veya iş istasyonunda **Güç Tasarrufu → Dengeli** geçişini sınar.
+Desteklenen priz gücündeki masaüstü veya iş istasyonunda **Güç Tasarrufu ya da Yüksek Performans → Dengeli** geçişini sınar.
 
-1. Üç başlangıç CSV'si ve eşleşen üç GameBenchmark JSON raporunu Güç Tasarrufu açıkken hazırlayın. Yalnızca kare karşılaştırması için `Compare` komutunda telemetri alanları isteğe bağlıdır.
+1. Üç başlangıç CSV'si ve eşleşen üç GameBenchmark JSON raporunu mevcut plan etkin durumdayken hazırlayın. Kare karşılaştırması için `Compare` komutunda telemetri alanları isteğe bağlıdır.
 2. Sonraki kayıtların klasörlerini hazırlayın. Aday CSV ve JSON dosyaları deneme başladıktan sonra oluşturulmalıdır.
 3. Üç yeni oyun benchmarkını süreli pencerede sırayla alın. CSV ve JSON dosyalarının yazımı tamamlandığında Enter'a basın.
 
 CSV başına sınır 32 MiB'dir. PCFixer işlem günlüğüne özgün planı kaydeder, geri yükleme noktası oluşturur ve daha sonra planı değiştirir. Kare dosyası karmasını, kayıt başlangıcı ve sonundaki güç planını ve CPU, GPU, RAM ile disk sayaçlarının eşleşmesini doğrular. Aday tekrarların QPC zaman aralıkları etkin deneme içinde kalmalı ve birbirine binmemelidir. Oyun, rota ve grafik ayarlarının eşleşmesi operatör beyanına dayanır. `-ReportPath "sonuc.json"` tamamlanan A/B değerlendirmesini ayrı bir rapora kaydeder.
 
-Ölçüm eşiği geçilirse **K** tuşu geçişi korur. **0** ve **Esc** ile iptal edilebilir. Zaman aşımı, priz gücü kaybı, ölçülen gerileme veya doğrulama hatası planı geri alır. Yönetici CMD'de `pcfixer.cmd -Action AutoMaintenance -Manifest "ab.json"` aynı denemeyi bakım sonuna ekler.
+Ölçüm eşiği geçilirse **K** tuşu geçişi korur. **0** ve **Esc** ile iptal edilebilir. Zaman aşımı, priz gücü kaybı, ölçülen gerileme veya doğrulama hatası planı geri alır. PCFixer işlemi zorla sonlandırılırsa, kesilen denemeyi yönetici CMD'de `pcfixer.cmd -Action Recover` ile geri alın. `pcfixer.cmd -Action AutoMaintenance -Manifest "ab.json"` aynı denemeyi bakım sonuna ekler.
 
 [Powercfg komutları](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options) · [PresentMon kayıt seçenekleri](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md#command-line-options)
 

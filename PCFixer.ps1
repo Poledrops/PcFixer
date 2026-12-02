@@ -11,6 +11,8 @@ param(
     [string]$Manifest,
     [string]$DpcPath,
     [string]$MeasurementsPath,
+    [string]$PresentMonPath,
+    [ValidateRange(0,30)][int]$CaptureDelaySeconds = 5,
     [string]$Application,
     [ValidateRange(1, [int]::MaxValue)][int]$ProcessId,
     [string]$SwapChain,
@@ -58,6 +60,7 @@ pcfixer.cmd -Action Gaming -Json              Oyun ayarları, grafik, sıcaklık
 pcfixer.cmd -Action DisplayRefresh -Json     Mevcut çözünürlükte etkin ve Windows'un sınadığı en yüksek Hz
 pcfixer.cmd -Action DisplayRefresh -ApplyDisplayRefresh   15 saniyelik onaylı ekran modu denemesi
 pcfixer.cmd -Action GameBenchmark -ProcessId 1234 -DurationSeconds 45 -Path "oyun.csv" -ReportPath "oyun.json"
+                                              -PresentMonPath "C:\Araclar\PresentMon.exe" ile kayıt da otomatik başlar
 pcfixer.cmd -Action ProcessTrace -ProcessId 1234 -DurationSeconds 30 -IncludeGpu -Json
 pcfixer.cmd -Action Verify -Json                 Standart CMD, testler ve canlı denetim
 pcfixer.cmd -Action Health -EventDays 14 -Json   Güvenlik ve olay eğilimleri
@@ -187,12 +190,16 @@ function Invoke-PCFixerAction {
             $targetId = $ProcessId
             $framePath = $Path
             $outputPath = $ReportPath
+            $capturePath = $PresentMonPath
             $seconds = $DurationSeconds
             if (-not $durationSpecified) { $seconds = 45 }
             if ($FromMenu) {
                 if (-not [int]::TryParse((Read-Host 'Çalışan oyunun işlem kimliği (PID)'), [ref]$targetId)) { throw 'Sayısal bir PID girin.' }
                 $framePath = Read-Host 'PresentMon tarafından oluşturulacak yeni CSV dosyası'
                 $outputPath = Read-Host 'Kaydedilecek yeni JSON dosyası (isteğe bağlı)'
+                if (-not $compatibility.IsAdministrator -and -not $capturePath) {
+                    $capturePath = Read-Host 'Otomatik kayıt için PresentMon.exe yolu (elle kayıt için boş bırakın)'
+                }
             }
             if ($targetId -lt 1) { throw 'Oyun süreci için -ProcessId kullanın.' }
             $framePath = Get-PCFixerRequiredPath $framePath 'Yeni CSV yolu için -Path kullanın.'
@@ -201,14 +208,15 @@ function Invoke-PCFixerAction {
                 if ([IO.File]::Exists($outputPath)) { throw 'Rapor için kullanılmayan yeni bir JSON yolu seçin.' }
             }
             $stageProgress = if (-not $Json) { { param($Percent,$Stage) Write-PCFixerProgress $Percent $Stage } }
-            $benchmark = Invoke-PCFixerGamingBenchmark -TargetId $targetId -FramePath $framePath -SwapChain $SwapChain -Seconds $seconds -Progress $stageProgress -MeasurementsPath $MeasurementsPath
+            $benchmark = Invoke-PCFixerGamingBenchmark -TargetId $targetId -FramePath $framePath -SwapChain $SwapChain -Seconds $seconds `
+                -Progress $stageProgress -MeasurementsPath $MeasurementsPath -PresentMonPath $capturePath -CaptureDelaySeconds $CaptureDelaySeconds
             if ($outputPath) { Export-PCFixerGamingJson -Report $benchmark -Path $outputPath }
             if ($Json) { Write-PCFixerReport $benchmark -Json }
             else {
                 Write-PCFixerReport $benchmark.Frame
                 $benchmark.Summary | Format-Table -AutoSize | Out-Host
                 $benchmark.ResourceSignals | Format-Table -AutoSize | Out-Host
-                $benchmark.LongFrameContext | Select-Object OffsetSeconds,FrameTimeMs,@{n='HasNearbySample';e={$null -ne $_.NearbySample}} | Format-Table -AutoSize | Out-Host
+                $benchmark.LongFrameContext | Select-Object OffsetSeconds,FrameTimeMs,SampleRelation | Format-Table -AutoSize | Out-Host
                 $benchmark.ExternalMeasurements | Format-Table -AutoSize | Out-Host
                 Write-Host 'Sayaç ve sıcaklık ayrıntılarını JSON raporunda inceleyebilirsiniz.'
             }
