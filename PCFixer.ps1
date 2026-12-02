@@ -2,7 +2,7 @@
 param(
     [ValidateSet('Menu','Help','Profile','Hardware','Memory','Disk','Network','Startup','Performance',
         'Targets','Frames','Compare','PowerTrial','Gaming','GameBenchmark','DisplayRefresh','CleanupPreview','Cleanup','DiskCheck','DiskOptimization',
-        'Integrity','ComponentStore','Status','Recover','Undo','Health','StorageHealth','FullAudit','ProcessTrace','Verify','AutoMaintenance','QuickCheck','IncidentTimeline','Drivers','Battery','History')]
+        'Integrity','ComponentStore','Status','Recover','Undo','Health','StorageHealth','FullAudit','ProcessTrace','Verify','AutoMaintenance','QuickCheck','IncidentTimeline','Troubleshoot','Drivers','Battery','History')]
     [string]$Action = 'Menu',
     [string]$ReportPath,
     [switch]$NoPdf,
@@ -18,7 +18,7 @@ param(
     [string]$SwapChain,
     [ValidateSet('Auto','PresentMon','Neutral')][string]$Format = 'Auto',
     [ValidateSet('Presented','Displayed','CpuFrame')][string]$Metric = 'Presented',
-    [ValidatePattern('\A[A-Za-z]\z')][string]$DriveLetter,
+    [ValidatePattern('\A(?-i:[A-Za-z])\z')][string]$DriveLetter,
     [ValidateRange(1,30)][int]$EventDays = 7,
     [ValidateRange(5,300)][int]$DurationSeconds = 15,
     [ValidateRange(500,5000)][int]$SampleMilliseconds = 1000,
@@ -27,7 +27,8 @@ param(
     [string]$Id,
     [switch]$ProbeGateway,
     [switch]$Json,
-    [string]$IncidentTime
+    [string]$IncidentTime,
+    [ValidateSet('Startup','DiskSpace','UnexpectedShutdown')][string]$Symptom
 )
 
 $ErrorActionPreference = 'Stop'
@@ -40,7 +41,7 @@ if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion -lt [v
 $windowsModules = Join-Path $PSHOME 'Modules'
 $machineModules = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'WindowsPowerShell\Modules'
 $env:PSModulePath = "$windowsModules;$machineModules"
-foreach ($module in @('Assessment','Health','StorageHealth','Performance','ProcessTrace','DisplayRefresh','Gaming','Transactions','Interface','Maintenance','Drivers','Battery','ReportExport','PdfReport','History','AutomaticMaintenance','PowerTrial','Verification','Menu')) {
+foreach ($module in @('Assessment','Health','StorageHealth','Performance','ProcessTrace','DisplayRefresh','Gaming','Transactions','Interface','Maintenance','Drivers','Battery','ReportExport','PdfReport','History','DiskUsage','Troubleshoot','AutomaticMaintenance','PowerTrial','Verification','Menu')) {
     . (Join-Path $PSScriptRoot ("Modules\{0}.ps1" -f $module))
 }
 
@@ -53,6 +54,9 @@ pcfixer.cmd -Action AutoMaintenance           Güvenlik kontrollü otomatik bak�
 pcfixer.cmd -Action QuickCheck -Json          Disk alanı, güvenlik, güncelleme ve son olaylar
 pcfixer.cmd -Action IncidentTimeline -EventDays 7   Çökme ve sistem olayları çizelgesi
 pcfixer.cmd -Action IncidentTimeline -IncidentTime "2026-12-01 20:15"   Yerel saatin 15 dk çevresi
+pcfixer.cmd -Action Troubleshoot -Symptom DiskSpace -DriveLetter C   Disk alanı ve klasör büyümesi
+pcfixer.cmd -Action Troubleshoot -Symptom Startup   Açılış tanısı
+pcfixer.cmd -Action Troubleshoot -Symptom UnexpectedShutdown   Beklenmedik kapanma tanısı
                                               Bakım sonunda PDF raporu masaüstüne kaydedilir (-NoPdf ile kapatılır)
 pcfixer.cmd -Action AutoMaintenance -ReportPath "C:\Raporlar\bakim.pdf"    Raporu .pdf, .html veya .json kaydet
 pcfixer.cmd -Action Drivers -Json             Ekran, ağ, ses, Bluetooth ve depolama sürücüleri
@@ -97,9 +101,9 @@ function Get-PCFixerRequiredPath {
 }
 
 function Invoke-PCFixerAction {
-    param([string]$Name, [switch]$FromMenu)
+    param([string]$Name, [switch]$FromMenu, [string]$SelectedSymptom = $Symptom)
     if ($Json -and $Name -notin @('Profile','Hardware','Memory','Disk','Network','Startup',
-        'Performance','Gaming','GameBenchmark','DisplayRefresh','Targets','Frames','Compare','CleanupPreview','Status','Health','StorageHealth','FullAudit','ProcessTrace','Verify','QuickCheck','IncidentTimeline','Drivers','Battery','History')) {
+        'Performance','Gaming','GameBenchmark','DisplayRefresh','Targets','Frames','Compare','CleanupPreview','Status','Health','StorageHealth','FullAudit','ProcessTrace','Verify','QuickCheck','IncidentTimeline','Troubleshoot','Drivers','Battery','History')) {
         throw 'Bu işlem için JSON çıktı desteklenmiyor.'
     }
     switch ($Name) {
@@ -118,6 +122,24 @@ function Invoke-PCFixerAction {
                 $focus = ([string](Read-Host "Olayın yerel saati (YYYY-AA-GG SS:DD). Son $EventDays gün için Enter")).Trim()
             }
             Write-PCFixerIncidentTimeline (Get-PCFixerIncidentTimeline -Days $EventDays -IncidentTime $focus) -Json:$Json
+        }
+        'Troubleshoot' {
+            if (-not $SelectedSymptom) { throw 'Bir sorun seçin: -Symptom Startup, DiskSpace veya UnexpectedShutdown.' }
+            $letter = $DriveLetter
+            $focus = $IncidentTime
+            if ($FromMenu -and $SelectedSymptom -eq 'DiskSpace' -and -not $letter) {
+                foreach ($volume in (Get-PCFixerFixedDriveSpace).Volumes) {
+                    Write-Host ('{0}: boş alan %{1} ({2:N1} GB)' -f $volume.DriveLetter, $volume.FreePercent, ($volume.FreeBytes / 1GB))
+                }
+                $letter = ([string](Read-Host 'Sürücü harfi | Windows sürücüsü için Enter')).Trim()
+                if ($letter -and $letter -cnotmatch '\A[A-Za-z]\z') { throw 'Geçerli bir sürücü harfi girin.' }
+            }
+            if ($FromMenu -and $SelectedSymptom -eq 'UnexpectedShutdown' -and -not $focus) {
+                $focus = ([string](Read-Host "Kapanma saati (YYYY-AA-GG SS:DD) | Son $EventDays gün için Enter")).Trim()
+            }
+            if (-not $Json -and $SelectedSymptom -eq 'DiskSpace') { Write-Host 'Klasör boyutları ölçülüyor…' -ForegroundColor Cyan }
+            $report = Get-PCFixerTroubleshootReport -Symptom $SelectedSymptom -Days $EventDays -DriveLetter $letter -IncidentTime $focus
+            Write-PCFixerTroubleshootReport -Report $report -Json:$Json -FromMenu:$FromMenu
         }
         'Drivers' { Write-PCFixerReport (Get-PCFixerDriverAssessment) -Json:$Json }
         'Battery' { Write-PCFixerReport (Get-PCFixerBatteryAssessment) -Json:$Json }
@@ -372,7 +394,7 @@ function Show-PCFixerMenu {
     $invalid = $false
     :mainMenuLoop while ($true) {
         Write-PCFixerDashboard -Compatibility $Compatibility -MainMenu
-        if ($invalid) { Write-Host 'Geçersiz giriş. 1, 2, 3, M, H veya 0 tuşunu kullanın.' -ForegroundColor Yellow }
+        if ($invalid) { Write-Host 'Geçersiz giriş. 1, 2, 3, 4, M, H veya 0 tuşunu kullanın.' -ForegroundColor Yellow }
         $invalid = $false
         Write-Host 'Seçim: ' -NoNewline
         $choice = [Console]::ReadKey($true).KeyChar.ToString().ToUpperInvariant()
@@ -403,6 +425,12 @@ function Show-PCFixerMenu {
             { $_ -in @('2', '3') } {
                 $diagnostics = @{ '2' = 'QuickCheck'; '3' = 'IncidentTimeline' }
                 try { Invoke-PCFixerAction -Name $diagnostics[$choice] -FromMenu }
+                catch { Write-Host $_.Exception.Message -ForegroundColor Red }
+            }
+            '4' {
+                $selectedSymptom = Read-PCFixerTroubleshootSymptom
+                if (-not $selectedSymptom) { continue mainMenuLoop }
+                try { Invoke-PCFixerAction -Name 'Troubleshoot' -SelectedSymptom $selectedSymptom -FromMenu }
                 catch { Write-Host $_.Exception.Message -ForegroundColor Red }
             }
             'H' { Show-PCFixerHelp }
