@@ -20,7 +20,8 @@ function Invoke-PCFixerAutomaticMaintenance {
     param(
         [ValidateRange(1,30)][int]$EventDays = 7,
         [switch]$ProbeGateway,
-        [scriptblock]$StopRequested
+        [scriptblock]$StopRequested,
+        [string]$PowerTrialManifest
     )
 
     $compatibility = Get-PCFixerCompatibility
@@ -37,6 +38,7 @@ function Invoke-PCFixerAutomaticMaintenance {
         Health = $null
         Storage = $null
         Performance = $null
+        Gaming = $null
         Drivers = $null
         Battery = $null
         Cleanup = $null
@@ -81,9 +83,14 @@ function Invoke-PCFixerAutomaticMaintenance {
             @{ Status = 'Tamamlandı'; Detail = $detail }
         }}
         @{ Name = 'Performans sayaçları'; Run = {
-            $state.Performance = Get-PCFixerSystemPerformance -Samples 5 -IntervalSeconds 1
+            $state.Performance = Get-PCFixerSystemPerformance -Samples 5 -IntervalSeconds 1 -Gaming -StopRequested $shouldStop
             @{ Status = 'Tamamlandı'; Detail = ('{0} örnek | Erişilemeyen sayaç grubu {1}' -f
                 @($state.Performance.Samples).Count, @($state.Performance.UnavailableCounters).Count) }
+        }}
+        @{ Name = 'Oyun ve grafik tanısı'; Run = {
+            $reliability = if ($state.Health -and $state.Health.PSObject.Properties['Reliability']) { $state.Health.Reliability }
+            $state.Gaming = Get-PCFixerGamingAudit -Compatibility $compatibility -Profile $state.Profile -Performance $state.Performance -EventDays $EventDays -Reliability $reliability
+            @{ Status = 'Tamamlandı'; Detail = 'Grafik, güç, sıcaklık, hata ve oyun kaynakları incelendi. FPS için oyun kaydı gerekir.' }
         }}
         @{ Name = 'Windows bütünlüğü'; Admin = $true; Run = {
             Invoke-PCFixerAutomaticScan -Check Integrity -StopRequested $shouldStop
@@ -162,8 +169,16 @@ function Invoke-PCFixerAutomaticMaintenance {
             if ($null -eq $state.Cleanup) { return @{ Status = 'Atlandı'; Detail = 'Güvenlik denetiminden geçen günlük kalmadı.' } }
             @{ Status = 'Tamamlandı'; Detail = ('İşlem kimliği {0}' -f $state.Cleanup.Id) }
         }}
-        @{ Name = 'Onarım ve FPS ayarı'; Run = {
-            @{ Status = 'Atlandı'; Detail = 'Genel Windows onarımı tam geri alma gerektirir. Kalıcı FPS ayarı için oyun A/B ölçümü gerekir.' }
+        @{ Name = 'Ölçüme dayalı oyun optimizasyonu'; Run = {
+            if (-not $PowerTrialManifest) {
+                return @{ Status = 'Atlandı'; Detail = 'Güç denemesi için GameBenchmark kayıtları ve -Manifest gerekir.' }
+            }
+            if (-not $state.JournalReady -or -not $state.NativeIntegrityComplete -or -not $state.SystemDiskChecked) {
+                return @{ Status = 'Atlandı'; Detail = 'Güç denemesi için yönetici oturumu ve tamamlanmış bütünlük denetimleri gerekir.' }
+            }
+            $trial = Invoke-PCFixerPowerTrial -Manifest $PowerTrialManifest -OnStop { $state.Cancelled = $true }
+            if (-not $trial) { return @{ Status = 'Atlandı'; Detail = 'Güç denemesi başlatılmadı.' } }
+            @{ Status = 'Tamamlandı'; Detail = ('Doğrulanan güç planı işlemi {0}' -f $trial.Id) }
         }}
     )
     $results = @(for ($index = 0; $index -lt $stages.Count; $index++) {
@@ -197,6 +212,7 @@ function Invoke-PCFixerAutomaticMaintenance {
             Health = $state.Health
             Storage = $state.Storage
             Performance = $state.Performance
+            Gaming = $state.Gaming
             Drivers = $state.Drivers
             Battery = $state.Battery
             Compatibility = $compatibility
@@ -218,6 +234,7 @@ function Write-PCFixerAutomaticReport {
         Write-Host 'Sürücü bulguları' -ForegroundColor Cyan
         $Report.DriverFindings | Format-Table -Wrap -AutoSize | Out-Host
     }
+    if ($Report.Context.Gaming) { Write-PCFixerGamingAudit $Report.Context.Gaming }
     if ($Report.Recommendations) {
         Write-Host 'Sistem önerileri' -ForegroundColor Cyan
         $Report.Recommendations | Format-Table -Wrap -AutoSize | Out-Host

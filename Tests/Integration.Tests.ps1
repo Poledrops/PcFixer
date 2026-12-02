@@ -37,8 +37,8 @@ try {
     Assert-PCFixerIntegration ($LASTEXITCODE -eq 0 -and ($help -join ' ') -match 'PCFixer') 'CMD launcher Help failed.'
     $groups = @(Get-PCFixerMenuGroups)
     $keys = @(foreach ($group in $groups) { $group.Items.Keys })
-    $expectedKeys = @(1..26 | ForEach-Object { [string]$_ })
-    Assert-PCFixerIntegration (@($keys | Sort-Object -Unique).Count -eq 26 -and @(Compare-Object $expectedKeys $keys).Count -eq 0) 'The dashboard must offer every original numeric action exactly once.'
+    $expectedKeys = @(1..28 | ForEach-Object { [string]$_ })
+    Assert-PCFixerIntegration (@($keys | Sort-Object -Unique).Count -eq 28 -and @(Compare-Object $expectedKeys $keys).Count -eq 0) 'The dashboard must offer every numeric action exactly once.'
     $fixtureWindows = [pscustomobject]@{ WindowsFamily = 'Windows 11'; BuildNumber = 26300; IsAdministrator = $false }
     foreach ($width in @(32, 60, 79, 110)) {
         $line = [Text.StringBuilder]::new()

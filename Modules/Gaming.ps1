@@ -1,0 +1,555 @@
+﻿function Get-PCFixerGamingCounterSample {
+    param([Collections.Generic.HashSet[string]]$Unavailable, [int]$TargetProcessId)
+
+    $cpuClass = 'Win32_PerfFormattedData_PerfOS_Processor'
+    $cpu = @(Get-PCFixerCounterData $cpuClass @('Name','PercentProcessorTime','PercentDPCTime','PercentInterruptTime','InterruptsPersec') -Unavailable $Unavailable)
+    $cores = @($cpu | Where-Object { $_.Name -match '\A\d+(,\d+)?\z' } |
+        Select-Object Name,PercentProcessorTime,PercentDPCTime,PercentInterruptTime,InterruptsPersec)
+    $busiest = $cores | Where-Object { $null -ne $_.PercentProcessorTime } |
+        Sort-Object PercentProcessorTime -Descending | Select-Object -First 1
+    $total = $cpu | Where-Object Name -eq '_Total' | Select-Object -First 1
+
+    $processClass = 'Win32_PerfFormattedData_PerfProc_Process'
+    $active = @(Get-PCFixerCounterData $processClass @('Name','IDProcess','PercentProcessorTime','IODataBytesPersec','WorkingSetPrivate') -Filter 'IDProcess > 0' -Unavailable $Unavailable)
+    $logical = [Math]::Max(1, [Environment]::ProcessorCount)
+    $target = $null
+    $background = @(foreach ($row in $active) {
+        if ($row.Name -in @('_Total','Idle') -or $row.IDProcess -eq $PID) { continue }
+        $item = [pscustomobject]@{
+            Name = $row.Name
+            ProcessId = $row.IDProcess
+            CpuMachinePercent = $(if ($null -ne $row.PercentProcessorTime -and $row.PercentProcessorTime -le 100 * $logical) {
+                [Math]::Round([double]$row.PercentProcessorTime / $logical, 2)
+            })
+            IoBytesPerSecond = $row.IODataBytesPersec
+            PrivateWorkingSetBytes = $row.WorkingSetPrivate
+        }
+        if ($row.IDProcess -eq $TargetProcessId) { $target = $item }
+        else { $item }
+    })
+
+    $gpuClass = 'Win32_PerfFormattedData_GPUPerformanceCounters_GPUAdapterMemory'
+    $adapterMemory = @(Get-PCFixerCounterData $gpuClass @('Name','DedicatedUsage','SharedUsage') -Unavailable $Unavailable |
+        Where-Object Name -match '\Aluid_0x[0-9a-f]+_0x[0-9a-f]+_phys_\d+\z' |
+        Select-Object Name,DedicatedUsage,SharedUsage)
+    $diskClass = 'Win32_PerfFormattedData_PerfDisk_PhysicalDisk'
+    $disks = @(Get-PCFixerCounterData $diskClass @('Name','DiskBytesPersec','DiskTransfersPersec','CurrentDiskQueueLength','PercentIdleTime') -Unavailable $Unavailable |
+        Where-Object Name -ne '_Total' | Select-Object Name,DiskBytesPersec,DiskTransfersPersec,CurrentDiskQueueLength,PercentIdleTime)
+    $targetGpu = if ($TargetProcessId) { Get-PCFixerProcessGpu $TargetProcessId }
+
+    [pscustomobject]@{
+        LogicalProcessors = $cores
+        BusiestLogicalProcessorPercent = $(if ($busiest) { $busiest.PercentProcessorTime })
+        DpcCpuPercent = $(if ($total) { $total.PercentDPCTime })
+        IsrCpuPercent = $(if ($total) { $total.PercentInterruptTime })
+        InterruptsPerSecond = $(if ($total) { $total.InterruptsPersec })
+        OtherCpuProcesses = @($background | Where-Object CpuMachinePercent -gt 0 | Sort-Object CpuMachinePercent -Descending | Select-Object -First 5)
+        OtherIoProcesses = @($background | Where-Object IoBytesPerSecond -gt 0 | Sort-Object IoBytesPerSecond -Descending | Select-Object -First 5)
+        AdapterMemory = $adapterMemory
+        PhysicalDisks = $disks
+        GameProcess = $target
+        GameGpu = $targetGpu
+    }
+}
+
+function Get-PCFixerGamingPreference {
+    param([Microsoft.Win32.RegistryHive]$Hive, [string]$SubKey, [string]$Name)
+    $key = $null
+    $base = $null
+    try {
+        $base = [Microsoft.Win32.RegistryKey]::OpenBaseKey($Hive, [Microsoft.Win32.RegistryView]::Default)
+        $key = $base.OpenSubKey($SubKey, $false)
+        if ($null -eq $key -or $key.GetValueNames() -notcontains $Name) {
+            return [pscustomobject]@{ State = 'NoExplicitValue'; RegistryValue = $null }
+        }
+        if ($key.GetValueKind($Name) -eq [Microsoft.Win32.RegistryValueKind]::DWord) {
+            return [pscustomobject]@{ State = 'ObservedValue'; RegistryValue = $key.GetValue($Name) }
+        }
+        [pscustomobject]@{ State = 'UnexpectedType'; RegistryValue = $null }
+    }
+    catch { [pscustomobject]@{ State = 'Unavailable'; RegistryValue = $null } }
+    finally {
+        if ($key) { $key.Dispose() }
+        if ($base) { $base.Dispose() }
+    }
+}
+
+function Get-PCFixerGamingEvents {
+    param([ValidateRange(1,30)][int]$Days)
+    $events = @(
+        @{ Kind = 'ApplicationCrash'; Log = 'Application'; Provider = 'Application Error'; Id = 1000 }
+        @{ Kind = 'ApplicationHang'; Log = 'Application'; Provider = 'Application Hang'; Id = 1002 }
+        @{ Kind = 'DisplayDriverReset'; Log = 'System'; Provider = 'Display'; Id = 4101 }
+        @{ Kind = 'CpuFirmwareFrequencyLimit'; Log = 'System'; Provider = 'Microsoft-Windows-Kernel-Processor-Power'; Id = 37 }
+    )
+    foreach ($event in $events) {
+        $query = @{ LogName = $event.Log; ProviderName = $event.Provider; Id = $event.Id; StartTime = [datetime]::Now.AddDays(-$Days) }
+        $observed = @()
+        $availability = 'Available'
+        try { $observed = @(Get-WinEvent -FilterHashtable $query -MaxEvents 101 -ErrorAction Stop) }
+        catch {
+            if (($_.FullyQualifiedErrorId -split ',')[0] -ne 'NoMatchingEventsFound') { $availability = 'Unavailable' }
+        }
+        if ($observed.Count -gt 100) { $availability = 'Partial' }
+        [pscustomobject]@{
+            Signal = $event.Kind
+            Availability = $availability
+            Count = $(if ($availability -ne 'Unavailable') { [Math]::Min(100, $observed.Count) })
+            LatestUtc = $(if ($observed.Count -and $observed[0].TimeCreated) { $observed[0].TimeCreated.ToUniversalTime().ToString('o') })
+        }
+    }
+}
+
+function Get-PCFixerNvidiaThermal {
+    $path = Join-Path ([Environment]::SystemDirectory) 'nvidia-smi.exe'
+    if (-not [IO.File]::Exists($path)) { return }
+    $process = $null
+    try {
+        $start = [Diagnostics.ProcessStartInfo]::new()
+        $start.FileName = $path
+        $start.Arguments = '--query-gpu=name,temperature.gpu,clocks_event_reasons.sw_thermal_slowdown,clocks_event_reasons.hw_thermal_slowdown,memory.used,memory.total --format=csv,noheader,nounits'
+        $start.WorkingDirectory = [Environment]::SystemDirectory
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $process = [Diagnostics.Process]::Start($start)
+        $output = $process.StandardOutput.ReadToEndAsync()
+        $errorText = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(2500)) {
+            if (-not $process.HasExited) { $process.Kill() }
+            return
+        }
+        if ($process.ExitCode -ne 0 -or -not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($output,$errorText), 500)) { return }
+        foreach ($line in ($output.Result -split '\r?\n')) {
+            $fields = $line -split ',\s*'
+            if ($fields.Count -ne 6) { continue }
+            $parsed = @{}
+            foreach ($index in @(1,4,5)) {
+                $number = 0.0
+                if ([double]::TryParse($fields[$index], [Globalization.NumberStyles]::AllowDecimalPoint,
+                    [Globalization.CultureInfo]::InvariantCulture, [ref]$number)) { $parsed[$index] = $number }
+            }
+            [pscustomobject]@{
+                Name = Get-PCFixerDisplayText $fields[0]
+                TemperatureCelsius = $parsed[1]
+                SoftwareThermalLimit = $(if ($fields[2] -in @('Active','Not Active')) { $fields[2] -eq 'Active' })
+                HardwareThermalLimit = $(if ($fields[3] -in @('Active','Not Active')) { $fields[3] -eq 'Active' })
+                UsedMiB = $parsed[4]
+                TotalMiB = $parsed[5]
+            }
+        }
+    }
+    catch { }
+    finally { if ($process) { $process.Dispose() } }
+}
+
+function Get-PCFixerGamingThermal {
+    $zones = Invoke-PCFixerReadQuery {
+        Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -Property CurrentTemperature,Active -OperationTimeoutSec 3 -ErrorAction Stop
+    }
+    $temperatures = @(foreach ($zone in $zones.Items) {
+        if ($zone.Active -and $zone.CurrentTemperature -ge 2000 -and $zone.CurrentTemperature -le 4500) {
+            [Math]::Round($zone.CurrentTemperature / 10.0 - 273.15, 1)
+        }
+    })
+    $nvidia = @(Get-PCFixerNvidiaThermal)
+    [pscustomobject]@{
+        AcpiZoneTemperaturesCelsius = $temperatures
+        CpuPackageTemperatureCelsius = $null
+        NvidiaGpu = $nvidia
+        State = $(if ($temperatures.Count -or $nvidia.Count) { 'Partial' } else { 'Unavailable' })
+    }
+}
+
+function Get-PCFixerGamingSummary {
+    param([object[]]$Samples)
+
+    $fields = [ordered]@{
+        CpuPercent = { $_.CpuPercent }
+        BusiestLogicalProcessorPercent = { $_.Gaming.BusiestLogicalProcessorPercent }
+        GpuBusiestEnginePercent = { $_.BusiestGpuEnginePercent }
+        AvailableRamMiB = { $_.AvailableRamMiB }
+        CommittedBytes = { $_.CommittedBytes }
+        PagesReadFromDiskPerSecond = { $_.PagesReadFromDiskPerSecond }
+        DiskBytesPerSecond = { $_.DiskBytesPerSecond }
+        DiskQueueLength = { $_.DiskQueueLength }
+        DpcCpuPercent = { $_.Gaming.DpcCpuPercent }
+        IsrCpuPercent = { $_.Gaming.IsrCpuPercent }
+        GameCpuMachinePercent = { if ($_.Gaming.GameProcess) { $_.Gaming.GameProcess.CpuMachinePercent } }
+        GamePrivateWorkingSetBytes = { if ($_.Gaming.GameProcess) { $_.Gaming.GameProcess.PrivateWorkingSetBytes } }
+        GameIoBytesPerSecond = { if ($_.Gaming.GameProcess) { $_.Gaming.GameProcess.IoBytesPerSecond } }
+        GameBusiestGpuEnginePercent = { if ($_.Gaming.GameGpu) { $_.Gaming.GameGpu.BusiestEnginePercent } }
+        GameLargestAdapterDedicatedBytes = { if ($_.Gaming.GameGpu) { $_.Gaming.GameGpu.LargestAdapterDedicatedBytes } }
+        GameLargestAdapterSharedBytes = { if ($_.Gaming.GameGpu) { $_.Gaming.GameGpu.LargestAdapterSharedBytes } }
+    }
+    foreach ($field in $fields.GetEnumerator()) {
+        $values = @($Samples | ForEach-Object $field.Value | Where-Object { $null -ne $_ })
+        $stats = if ($values.Count) { $values | Measure-Object -Minimum -Maximum -Average }
+        [pscustomobject]@{
+            Metric = $field.Key
+            Samples = $values.Count
+            Average = $(if ($stats) { [Math]::Round($stats.Average, 3) })
+            Minimum = $(if ($stats) { $stats.Minimum })
+            Maximum = $(if ($stats) { $stats.Maximum })
+        }
+    }
+}
+
+function Get-PCFixerGamingGraphics {
+    param([bool]$IsAdministrator, [int]$WindowsBuild)
+    $vulkan = [pscustomobject]@{ State = if ($IsAdministrator) { 'RequiresStandardSession' } else { 'Unavailable' } }
+    $direct3d = $null
+    $overlays = @()
+    $hardwareScheduling = @()
+    try {
+        if (-not ('PCFixer.GamingGraphics' -as [type])) {
+            Add-Type -Path (Join-Path (Split-Path -Parent $PSScriptRoot) 'Native\GamingGraphics.cs') -ErrorAction Stop
+        }
+        try { $direct3d = [PCFixer.GamingGraphics]::ProbeDirect3D(-not $IsAdministrator) } catch { }
+        try { $overlays = @([PCFixer.GamingGraphics]::ProbeOverlays()) } catch { }
+        if ($WindowsBuild -ge 26100) {
+            try { $hardwareScheduling = @([PCFixer.GamingGraphics]::ProbeHardwareScheduling()) } catch { }
+        }
+        # The loader may load registered user-mode driver libraries and implicit layers.
+        if (-not $IsAdministrator) { $vulkan = [PCFixer.GamingGraphics]::ProbeVulkan() }
+    }
+    catch { }
+    [pscustomobject]@{
+        Direct3DDefaultAdapter = $direct3d
+        Vulkan = $vulkan
+        DxgiOverlayOutputs = $overlays
+        HagsPreference = Get-PCFixerGamingPreference -Hive LocalMachine -SubKey 'SYSTEM\CurrentControlSet\Control\GraphicsDrivers' -Name 'HwSchMode'
+        HagsAdapters = $hardwareScheduling
+        HagsEffectiveState = $(if (@($hardwareScheduling | Where-Object { $null -ne $_.Enabled }).Count) { 'ReportedByWddm' } else { 'CheckWindowsGraphicsSettings' })
+        ShaderCachePolicy = 'Preserve'
+    }
+}
+
+function Get-PCFixerGamingAudit {
+    param($Compatibility, $Profile, $Performance, [ValidateRange(1,30)][int]$EventDays = 7, $Reliability, [string]$DpcPath)
+
+    $pageFiles = Invoke-PCFixerReadQuery {
+        Get-CimInstance -ClassName Win32_PageFileUsage -Property AllocatedBaseSize,CurrentUsage,PeakUsage,TempPageFile -OperationTimeoutSec 3 -ErrorAction Stop |
+            Select-Object AllocatedBaseSize,CurrentUsage,PeakUsage,TempPageFile
+    }
+    $devices = Invoke-PCFixerReadQuery {
+        Get-CimInstance -ClassName Win32_PnPEntity -Filter 'ConfigManagerErrorCode <> 0' -Property Name,PNPClass,ConfigManagerErrorCode -OperationTimeoutSec 5 -ErrorAction Stop |
+            ForEach-Object { [pscustomobject]@{
+                Name = Get-PCFixerDisplayText $_.Name
+                Class = Get-PCFixerDisplayText $_.PNPClass
+                ErrorCode = $_.ConfigManagerErrorCode
+            } }
+    }
+    if (-not $Reliability) { $Reliability = Get-PCFixerReliabilityAudit -Days $EventDays }
+    [pscustomobject]@{
+        Graphics = Get-PCFixerGamingGraphics -IsAdministrator $Compatibility.IsAdministrator -WindowsBuild $Compatibility.BuildNumber
+        GameModePreference = Get-PCFixerGamingPreference -Hive CurrentUser -SubKey 'Software\Microsoft\GameBar' -Name 'AutoGameModeEnabled'
+        Power = $Profile.Hardware.Power
+        PageFile = [pscustomobject]@{ AutomaticallyManaged = $Profile.Hardware.AutomaticPageFile; SourceAvailable = $pageFiles.Available; UsageMiB = $pageFiles.Items }
+        Thermal = Get-PCFixerGamingThermal
+        DeviceProblems = [pscustomobject]@{ SourceAvailable = $devices.Available; Items = $devices.Items }
+        Events = @(Get-PCFixerGamingEvents -Days $EventDays)
+        Reliability = $Reliability
+        Summary = @(Get-PCFixerGamingSummary -Samples $Performance.Samples)
+        OtherCpuProcesses = @($Performance.Samples | ForEach-Object { $_.Gaming.OtherCpuProcesses } | Group-Object ProcessId |
+            ForEach-Object { $_.Group | Sort-Object CpuMachinePercent -Descending | Select-Object -First 1 } |
+            Sort-Object CpuMachinePercent -Descending | Select-Object -First 5)
+        OtherIoProcesses = @($Performance.Samples | ForEach-Object { $_.Gaming.OtherIoProcesses } | Group-Object ProcessId |
+            ForEach-Object { $_.Group | Sort-Object IoBytesPerSecond -Descending | Select-Object -First 1 } |
+            Sort-Object IoBytesPerSecond -Descending | Select-Object -First 5)
+        UnavailableCounters = $Performance.UnavailableCounters
+        FrameMeasurementState = 'GameCaptureRequired'
+        InputDeviceLatencyState = 'ExternalMeasurementRequired'
+        DpcIsrDurationState = $(if ($DpcPath) { 'ObservedFromWpaExport' } else { 'WpaTraceRequired' })
+        DpcIsrRoutines = $(if ($DpcPath) { @(Measure-PCFixerDpcExport $DpcPath) })
+    }
+}
+
+function Write-PCFixerGamingAudit {
+    param($Gaming)
+    Write-Host 'Oyun ve sistem performansı' -ForegroundColor Cyan
+    $Gaming.Summary | Where-Object Samples -gt 0 | Format-Table -AutoSize | Out-Host
+    Write-Host 'En fazla CPU kullanan işlemler' -ForegroundColor Cyan
+    $Gaming.OtherCpuProcesses | Format-Table Name,ProcessId,CpuMachinePercent -AutoSize | Out-Host
+    Write-Host 'En fazla G/Ç yapan işlemler' -ForegroundColor Cyan
+    $Gaming.OtherIoProcesses | Format-Table Name,ProcessId,IoBytesPerSecond -AutoSize | Out-Host
+    Write-PCFixerReport ($Gaming | Select-Object -ExcludeProperty Summary,OtherCpuProcesses,OtherIoProcesses -Property *)
+    Write-PCFixerReport $Gaming.Graphics.Direct3DDefaultAdapter
+    Write-PCFixerReport $Gaming.Graphics.Vulkan
+    Write-PCFixerReport @($Gaming.Graphics.DxgiOverlayOutputs)
+    Write-PCFixerReport @($Gaming.Graphics.HagsAdapters)
+    Write-PCFixerReport @($Gaming.Thermal.NvidiaGpu)
+    Write-Host 'FPS ve oyuna özgü gecikme için GameBenchmark kullanın. DPC/ISR sayaçları CPU zamanını gösterir.'
+}
+
+function Measure-PCFixerDpcExport {
+    param([string]$Path)
+    $file = Resolve-PCFixerLocalDataFile -Path $Path -Extension '.csv'
+    if ([IO.FileInfo]::new($file).Length -gt 32MB) { throw 'WPA CSV dosyası 32 MiB sınırını aşıyor.' }
+    $groups = @{}
+    $count = 0
+    Import-Csv -LiteralPath $file -Encoding UTF8 | ForEach-Object {
+        $count++
+        if ($count -gt 500000) { throw 'WPA CSV dosyası 500.000 olay sınırını aşıyor.' }
+        $duration = 0.0
+        if ($_.Type -notin @('DPC','ISR','Interrupt') -or $_.Module -notmatch '\A[A-Za-z0-9_.-]{1,160}\z' -or
+            -not [double]::TryParse($_.DurationMs, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$duration) -or
+            [double]::IsNaN($duration) -or [double]::IsInfinity($duration) -or $duration -lt 0 -or $duration -gt 3600000) {
+            throw 'WPA CSV için Type, Module ve noktalı ondalık DurationMs alanları gerekir. Her satır tek bir olayı göstermelidir.'
+        }
+        $kind = if ($_.Type -eq 'DPC') { 'DPC' } else { 'ISR' }
+        $key = "$kind/$($_.Module)"
+        if (-not $groups.ContainsKey($key)) {
+            if ($groups.Count -ge 1024) { throw 'WPA CSV dosyası 1024 grup sınırını aşıyor.' }
+            $groups[$key] = [pscustomobject]@{ Type = $kind; Module = $_.Module; Durations = [Collections.Generic.List[double]]::new() }
+        }
+        $groups[$key].Durations.Add($duration)
+    }
+    if ($count -eq 0) { throw 'WPA CSV dosyasında DPC veya ISR olayı yok.' }
+    $summaries = foreach ($item in $groups.Values) {
+        $item.Durations.Sort()
+        [pscustomobject]@{
+            Type = $item.Type
+            Module = $item.Module
+            Count = $item.Durations.Count
+            TotalMs = ($item.Durations | Measure-Object -Sum).Sum
+            P95Ms = $item.Durations[[int][Math]::Ceiling($item.Durations.Count * 0.95) - 1]
+            MaximumMs = $item.Durations[$item.Durations.Count - 1]
+        }
+    }
+    $summaries | Sort-Object MaximumMs -Descending
+}
+
+function Read-PCFixerGameMeasurements {
+    param([string]$Path)
+    $document = Read-PCFixerLocalJson -Path $Path
+    $allowed = @('GameLaunch','LevelLoad','MouseLatency','KeyboardLatency','ControllerLatency')
+    $rows = @($document.Measurements | Where-Object { $null -ne $_ })
+    if ($rows.Count -lt 1 -or $rows.Count -gt $allowed.Count) { throw 'Measurements alanı bir ile beş ölçüm grubu içermelidir.' }
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($row in $rows) {
+        $values = @($row.SamplesMs)
+        if ($row.Kind -notin $allowed -or -not $seen.Add($row.Kind) -or
+            $row.Method -isnot [string] -or $row.Method -notmatch '\A[^\p{Cc}\p{Cf}]{1,120}\z' -or
+            [string]::IsNullOrWhiteSpace($row.Method) -or $values.Count -lt 2 -or $values.Count -gt 200) {
+            throw 'Ölçüm türü, yöntem ve 2–200 milisaniye örneği gerekir.'
+        }
+        foreach ($value in $values) {
+            if ($value -isnot [ValueType] -or $value -is [bool] -or -not ($value -gt 0 -and $value -le 3600000)) {
+                throw 'Haricî ölçüm örnekleri pozitif milisaniye sayıları olmalıdır.'
+            }
+        }
+        $ordered = @($values | Sort-Object)
+        [pscustomobject]@{
+            Kind = $allowed | Where-Object { $_ -eq $row.Kind }
+            Method = $row.Method.Trim()
+            SampleCount = $values.Count
+            MedianMs = ($ordered[[int][Math]::Floor(($ordered.Count - 1) / 2.0)] + $ordered[[int][Math]::Ceiling(($ordered.Count - 1) / 2.0)]) / 2.0
+            P95Ms = $ordered[[int][Math]::Ceiling($ordered.Count * 0.95) - 1]
+        }
+    }
+}
+
+function Get-PCFixerLongFrameContext {
+    param($Frame, [object[]]$Samples)
+
+    foreach ($spike in $Frame.LongFrames) {
+        $nearby = $Samples | Where-Object {
+            $_.StartQpc -le $spike.Qpc -and ($spike.Qpc - $_.EndQpc) -le 2 * [Diagnostics.Stopwatch]::Frequency
+        } | Select-Object -Last 1
+        [pscustomobject]@{
+            OffsetSeconds = [Math]::Round(($spike.Qpc - $Frame.FirstPresentQpc) / [double][Diagnostics.Stopwatch]::Frequency, 3)
+            FrameTimeMs = $spike.FrameTimeMs
+            NearbySample = $nearby
+        }
+    }
+}
+
+function Get-PCFixerGameResourceSignals {
+    param([object[]]$Samples)
+    $observations = [ordered]@{
+        GameGpuEngineAtLeast95Percent = { $_.Gaming.GameGpu -and $_.Gaming.GameGpu.BusiestEnginePercent -ge 95 }
+        LogicalCpuAtLeast95Percent = { $_.Gaming.BusiestLogicalProcessorPercent -ge 95 }
+        MemoryCommitAtLeast90Percent = { $_.CommitLimitBytes -gt 0 -and $_.CommittedBytes -ge 0.90 * $_.CommitLimitBytes }
+        LowAvailableRamWithPagingReads = { $null -ne $_.AvailableRamMiB -and $_.AvailableRamMiB -lt 1024 -and $_.PagesReadFromDiskPerSecond -gt 0 }
+        DiskActiveWithQueue = {
+            @($_.Gaming.PhysicalDisks | Where-Object { $null -ne $_.PercentIdleTime -and $_.PercentIdleTime -le 5 -and $_.CurrentDiskQueueLength -ge 2 }).Count -gt 0
+        }
+    }
+    foreach ($item in $observations.GetEnumerator()) {
+        $hits = @($Samples | Where-Object $item.Value).Count
+        if ($hits) { [pscustomobject]@{ Signal = $item.Key; MatchingSamples = $hits; TotalSamples = $Samples.Count } }
+    }
+}
+
+function Invoke-PCFixerGamingBenchmark {
+    param([int]$TargetId, [string]$FramePath, [string]$SwapChain, [int]$Seconds, [scriptblock]$Progress, [string]$MeasurementsPath)
+
+    $process = Get-Process -Id $TargetId -ErrorAction Stop
+    try {
+        $application = $process.ProcessName + '.exe'
+        $startTime = $process.StartTime.ToUniversalTime()
+        $source = Resolve-PCFixerLocalDataFile -Path $FramePath -Extension '.csv' -AllowMissingLeaf
+        if ([IO.File]::Exists($source)) { throw 'Oyun benchmarkı için henüz oluşturulmamış bir CSV yolu seçin.' }
+        $startThermal = Get-PCFixerGamingThermal
+        $initialPower = Get-PCFixerPowerAssessment
+        if ($Progress) { $null = & $Progress 0 'Sayaçlar başlıyor. PresentMon kaydını ve oyun senaryosunu çalıştırın.' }
+        $startQpc = [Diagnostics.Stopwatch]::GetTimestamp()
+        $live = Get-PCFixerSystemPerformance -Gaming -TargetProcessId $TargetId -DurationSeconds $Seconds -Progress $Progress
+        $endQpc = [Diagnostics.Stopwatch]::GetTimestamp()
+        $finalPower = Get-PCFixerPowerAssessment
+        $process.Refresh()
+        if ($process.HasExited -or $process.StartTime.ToUniversalTime() -ne $startTime) { throw 'Oyun işlemi ölçüm tamamlanmadan kapandı veya değişti.' }
+        if ($Progress) { $null = & $Progress 99 'Kare ve sayaç zaman çizelgeleri eşleştiriliyor.' }
+        $selector = @{ Path = $source; Format = 'PresentMon'; Metric = 'Presented'; Application = $application; ProcessId = $TargetId }
+        if ($SwapChain) { $selector.SwapChain = $SwapChain }
+        $frames = Measure-PCFixerFrameCsv @selector
+        if ($frames.TimestampColumn -ne 'TimeInQPC' -or $frames.FirstPresentQpc -lt $startQpc -or $frames.LastPresentQpc -gt $endQpc) {
+            throw 'Yerel TimeInQPC kayıt penceresi sayaç oturumunun içine sığmalıdır. PresentMon için --v1_metrics --qpc_time kullanın.'
+        }
+        $samples = @($live.Samples | Where-Object { $_.StartQpc -ge $frames.FirstPresentQpc -and $_.EndQpc -le $frames.LastPresentQpc })
+        if ($samples.Count -lt 2) { throw 'Kare kaydıyla eşleşen en az iki tamamlanmış sayaç örneği gerekir.' }
+        $endThermal = Get-PCFixerGamingThermal
+        [pscustomobject]@{
+            Schema = 'PCFixer.GameBenchmark.1'
+            WindowsBuild = (Get-PCFixerCompatibility).BuildNumber
+            StartedUtc = $live.StartedUtc.ToString('o')
+            FinishedUtc = $live.FinishedUtc.ToString('o')
+            StartPower = $initialPower
+            EndPower = $finalPower
+            Frame = $frames
+            SampleCount = $samples.Count
+            Summary = @(Get-PCFixerGamingSummary $samples)
+            ResourceSignals = @(Get-PCFixerGameResourceSignals $samples)
+            UnavailableCounters = $live.UnavailableCounters
+            ThermalBefore = $startThermal
+            ThermalAfter = $endThermal
+            ThermalDuring = @($samples | Where-Object { $_.PSObject.Properties['NvidiaThermal'] } |
+                ForEach-Object { if ($_.NvidiaThermal.Count) { [pscustomobject]@{ Qpc = $_.EndQpc; Gpu = $_.NvidiaThermal } } })
+            LongFrameContext = @(Get-PCFixerLongFrameContext $frames $samples)
+            ExternalMeasurements = @(if ($MeasurementsPath) { Read-PCFixerGameMeasurements $MeasurementsPath })
+        }
+        if ($Progress) { $null = & $Progress 100 'Oyun raporu hazır.' }
+    }
+    finally { $process.Dispose() }
+}
+
+function Export-PCFixerGamingJson {
+    param($Report, [string]$Path)
+    $destination = Resolve-PCFixerLocalDataFile -Path $Path -Extension '.json' -AllowMissingLeaf
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-Json -InputObject $Report -Depth 12))
+    $stream = [IO.File]::Open($destination, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+    try { $stream.Write($bytes, 0, $bytes.Length) }
+    finally { $stream.Dispose() }
+}
+
+function Read-PCFixerGamingTelemetry {
+    param([string[]]$Paths, [object[]]$Frames, [string]$WindowsBuild, [datetime]$NotBefore = [datetime]::MinValue, [string]$RequiredPowerPlan)
+    if (-not $Paths -or $Paths.Count -ne $Frames.Count) { throw 'Her kare CSV dosyası için sırası eşleşen bir GameBenchmark JSON raporu gerekir.' }
+    for ($index = 0; $index -lt $Paths.Count; $index++) {
+        $local = Resolve-PCFixerLocalDataFile -Path $Paths[$index] -Extension '.json'
+        $info = [IO.FileInfo]::new($local)
+        if ($info.CreationTimeUtc -lt $NotBefore) { throw 'Sonraki sayaç raporu etkin deneme sırasında oluşturulmalıdır.' }
+        $report = Read-PCFixerLocalJson -Path $local -MaximumBytes 4MB
+        $frame = $Frames[$index]
+        if ($report.Schema -cne 'PCFixer.GameBenchmark.1' -or [string]$report.WindowsBuild -cne $WindowsBuild -or
+            $report.SampleCount -isnot [int] -or $report.SampleCount -lt 2 -or $report.SampleCount -gt 300 -or
+            $frame.TimestampColumn -ne 'TimeInQPC' -or
+            $report.Frame.FileSha256 -cne $frame.FileSha256 -or $report.Frame.IntervalSha256 -cne $frame.IntervalSha256 -or
+            $report.Frame.ProcessId -ne $frame.ProcessId -or $report.Frame.SwapChain -ne $frame.SwapChain -or
+            $report.Frame.FirstPresentQpc -ne $frame.FirstPresentQpc -or $report.Frame.LastPresentQpc -ne $frame.LastPresentQpc) {
+            throw 'GameBenchmark raporu, kare dosyası veya Windows derlemesiyle eşleşmiyor.'
+        }
+        if ($RequiredPowerPlan -and ($report.StartPower.ActiveSchemeId -ne $RequiredPowerPlan -or $report.EndPower.ActiveSchemeId -ne $RequiredPowerPlan -or
+            $report.StartPower.PowerLineStatus -ne 'Online' -or $report.EndPower.PowerLineStatus -ne 'Online')) {
+            throw 'GameBenchmark kaydının başında ve sonunda beklenen güç planı ve priz gücü doğrulanamadı.'
+        }
+        $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        foreach ($row in $report.Summary) {
+            if ($row.Metric -isnot [string] -or -not $seen.Add($row.Metric) -or $row.Samples -isnot [int] -or
+                $row.Samples -lt 0 -or $row.Samples -gt $report.SampleCount -or
+                ($row.Samples -gt 0 -and ($row.Average -isnot [ValueType] -or $row.Average -is [bool] -or
+                    [double]::IsNaN($row.Average) -or [double]::IsInfinity($row.Average) -or $row.Average -lt 0))) {
+                throw 'GameBenchmark sayaç raporunda geçersiz ölçüm bulundu.'
+            }
+        }
+        $report
+    }
+}
+
+function Get-PCFixerBenchmarkThermalState {
+    param([object[]]$Runs)
+    $observed = $false
+    foreach ($run in $Runs) {
+        foreach ($sample in $run.ThermalDuring) {
+            foreach ($gpu in $sample.Gpu) {
+                if ($gpu.SoftwareThermalLimit -eq $true -or $gpu.HardwareThermalLimit -eq $true) { return 'LimitObserved' }
+                if ($gpu.SoftwareThermalLimit -eq $false -and $gpu.HardwareThermalLimit -eq $false) { $observed = $true }
+            }
+        }
+    }
+    if ($observed) { return 'NoLimitInSamples' }
+    'Unavailable'
+}
+
+function Compare-PCFixerGameExternalMeasurements {
+    param([object[]]$Before, [object[]]$After)
+    $oldRows = @($Before | ForEach-Object { if ($_.PSObject.Properties['ExternalMeasurements']) { $_.ExternalMeasurements } })
+    $newRows = @($After | ForEach-Object { if ($_.PSObject.Properties['ExternalMeasurements']) { $_.ExternalMeasurements } })
+    foreach ($kind in @($oldRows + $newRows | Select-Object -ExpandProperty Kind -Unique)) {
+        $old = @($oldRows | Where-Object Kind -eq $kind)
+        $new = @($newRows | Where-Object Kind -eq $kind)
+        $method = ($old + $new | Select-Object -First 1).Method
+        if ($old.Count -ne $Before.Count -or $new.Count -ne $After.Count -or @($old + $new | Where-Object { $_.Method -cne $method }).Count) {
+            [pscustomobject]@{ Kind = $kind; State = 'Unmatched'; Regression = $false }
+            continue
+        }
+        $oldSummary = Get-PCFixerFrameGroupSummary $old -Properties @('MedianMs','P95Ms')
+        $newSummary = Get-PCFixerFrameGroupSummary $new -Properties @('MedianMs','P95Ms')
+        $floor = if ($kind -in @('GameLaunch','LevelLoad')) { 50.0 } else { 1.0 }
+        [pscustomobject]@{
+            Kind = $kind
+            State = 'Measured'
+            Method = $method
+            BeforeMedianMs = $oldSummary.MedianMs
+            AfterMedianMs = $newSummary.MedianMs
+            BeforeP95Ms = $oldSummary.P95Ms
+            AfterP95Ms = $newSummary.P95Ms
+            Regression = ($newSummary.MedianMs - $oldSummary.MedianMs -gt [Math]::Max($floor, $oldSummary.MedianMs * 0.05) -or
+                $newSummary.P95Ms - $oldSummary.P95Ms -gt [Math]::Max($floor, $oldSummary.P95Ms * 0.05))
+        }
+    }
+}
+
+function Add-PCFixerGamingTelemetryComparison {
+    param($Comparison, [object[]]$Before, [object[]]$After)
+    $metrics = @($Before | ForEach-Object { $_.Summary } | Select-Object -ExpandProperty Metric -Unique)
+    $rows = @(foreach ($metric in $metrics) {
+        $baseline = @($Before | ForEach-Object { $_.Summary | Where-Object { $_.Metric -ceq $metric -and $_.Samples -ge 2 } })
+        $candidate = @($After | ForEach-Object { $_.Summary | Where-Object { $_.Metric -ceq $metric -and $_.Samples -ge 2 } })
+        if ($baseline.Count -ne $Before.Count -or $candidate.Count -ne $After.Count) { continue }
+        $beforeValue = (Get-PCFixerFrameGroupSummary -Measurements $baseline -Properties @('Average')).Average
+        $afterValue = (Get-PCFixerFrameGroupSummary -Measurements $candidate -Properties @('Average')).Average
+        [pscustomobject]@{ Metric = $metric; Before = $beforeValue; After = $afterValue; Delta = $afterValue - $beforeValue }
+    })
+    $beforeThermal = Get-PCFixerBenchmarkThermalState $Before
+    $afterThermal = Get-PCFixerBenchmarkThermalState $After
+    $external = @(Compare-PCFixerGameExternalMeasurements $Before $After)
+    $required = @('CpuPercent','GpuBusiestEnginePercent','AvailableRamMiB','DiskBytesPerSecond')
+    $missing = @($required | Where-Object { $_ -notin @($rows | Select-Object -ExpandProperty Metric) })
+    $Comparison | Add-Member -NotePropertyName Telemetry -NotePropertyValue ([pscustomobject]@{
+        Metrics = $rows; ThermalBefore = $beforeThermal; ThermalAfter = $afterThermal; MissingRequiredMetrics = $missing
+        ExternalMeasurements = $external
+    })
+    if ($Comparison.EvidencePassed -and ($afterThermal -eq 'LimitObserved' -or $missing.Count)) {
+        $Comparison.EvidencePassed = $false
+        $Comparison.EvidenceReason = if ($afterThermal -eq 'LimitObserved') {
+            'Sonraki oyun ölçümünde GPU sıcaklık kısıtlaması görüldü.'
+        } else { 'En az bir tekrarda CPU, GPU, RAM veya disk sayaç verisi yetersiz.' }
+    }
+    if ($Comparison.EvidencePassed -and @($external | Where-Object { $_.Regression -or $_.State -eq 'Unmatched' }).Count) {
+        $Comparison.EvidencePassed = $false
+        $Comparison.EvidenceReason = 'Açılış, yükleme veya giriş ölçümlerinde gerileme ya da eşleşmeyen yöntem bulundu.'
+    }
+}

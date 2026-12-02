@@ -42,6 +42,10 @@ function ConvertTo-PCFixerMaintenanceHtml {
         ConvertTo-PCFixerHtmlTable 'Güvenlik bulguları' $Export.Findings
         ConvertTo-PCFixerHtmlTable 'Sürücü bulguları' $Export.DriverFindings
         ConvertTo-PCFixerHtmlTable 'Sistem önerileri' $Export.Recommendations
+        if ($Export.PSObject.Properties['GamingMetrics']) {
+            ConvertTo-PCFixerHtmlTable 'Oyun ve sistem sayaçları' $Export.GamingMetrics
+            ConvertTo-PCFixerHtmlTable 'Oyun kararlılığı olayları' $Export.GamingEvents
+        }
     ) -join "`n"
     $meta = '{0} · {1} · {2}' -f $Export.GeneratedUtc, $Export.Windows, $status
 @"
@@ -98,6 +102,10 @@ function Export-PCFixerMaintenanceReport {
         Findings = @($Report.Findings)
         DriverFindings = @($Report.DriverFindings)
         Recommendations = @($Report.Recommendations)
+    }
+    if ($Report.PSObject.Properties['Context'] -and $Report.Context.PSObject.Properties['Gaming'] -and $Report.Context.Gaming) {
+        $export | Add-Member -NotePropertyName GamingMetrics -NotePropertyValue $Report.Context.Gaming.Summary
+        $export | Add-Member -NotePropertyName GamingEvents -NotePropertyValue $Report.Context.Gaming.Events
     }
     $text = if ($extension -eq '.json') { ConvertTo-Json -InputObject $export -Depth 8 }
             else { ConvertTo-PCFixerMaintenanceHtml $export }

@@ -31,13 +31,13 @@ Açılış ekranında:
 
 | Tuş | İşlev |
 | --- | --- |
-| **1** | Otomatik bakımı başlatır |
+| **1** | Oyun tanısını, sistem bakımını ve uygun güvenli optimizasyonu başlatır |
 | **0** | Güvenli çıkış |
 | **M** | Ayrıntılı menü (seçenek numarası + Enter). `*` yönetici gerektiren işlemleri işaretler. |
 
 Başlatıcı `RemoteSigned` politikasını yalnızca kendi PowerShell işleminde kullanır. Kurumsal yürütme politikaları önceliğini korur. Kuruluşunuz kod imzası gerektiriyorsa betikleri dağıtmadan önce imzalayın. [Windows PowerShell yürütme ilkeleri](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1)
 
-`pcfixer.cmd` standart oturumda açılırsa kendini **yönetici olarak yeniden başlatır** (UAC onayı ister, yeni pencere `cmd /k` ile açık kalır). İstisnalar: `-Action Verify` standart oturum ister, bu yüzden yükseltilmez. Yükseltmeyi atlamak için `set PCFIXER_NO_ELEVATE=1` kullanın. Onay verilmezse program başlamaz. Yükseltilen pencerenin çıkış kodu çağırana iletilmez.
+`pcfixer.cmd` standart oturumda açılırsa kendini **yönetici olarak yeniden başlatır** (UAC onayı ister, yeni pencere `cmd /k` ile açık kalır). `-Action Verify`, `-Action Gaming`, `-Action GameBenchmark` ve `-Action Compare` komutları standart oturumda çalışır. Yükseltmeyi atlamak için `set PCFIXER_NO_ELEVATE=1` kullanın. Onay verilmezse program başlamaz. Yükseltilen pencerenin çıkış kodu çağırana iletilmez.
 
 ## Otomatik bakım
 
@@ -54,14 +54,15 @@ Yönetici yükseltmesi atlandığında (`PCFIXER_NO_ELEVATE=1`) standart CMD'de 
 | 3 | Disk ve kurtarma sağlığı | Hayır | Fiziksel disk envanteri, BitLocker, Sistem Geri Yükleme. |
 | 4 | İşlem kurtarma | Evet | Yarım kalan PCFixer işlemlerini geri alır. |
 | 5 | Performans sayaçları | Hayır | 5 örnek, 1 saniye aralıkla. |
-| 6 | Windows bütünlüğü | Evet | DISM ve SFC taraması. |
-| 7 | Bileşen deposu | Evet | DISM bileşen deposu analizi. |
-| 8 | Disk denetimi | Evet | Uygun yerel birimlerde salt okunur CHKDSK. |
-| 9 | Disk optimizasyon analizi | Evet | Yalnızca 8. adımı geçen birimlerde analiz. Değişiklik yapmaz. |
-| 10 | Sürücü durumu | Hayır | Ekran, ağ, ses, Bluetooth ve depolama sürücülerinin sürüm, tarih ve imza durumu. İmzasız veya 2 yıldan eski sürücüler rapora yazılır, hiçbir şey değiştirilmez. |
-| 11 | Pil sağlığı | Hayır | Dizüstünde tasarım kapasitesine göre aşınma ve döngü sayısı. Pil yoksa `Atlandı`. Aşınma %30 ve üzerinde PDF'te uyarıdır. |
-| 12 | Geri alınabilir CBS temizliği | Kısmen | Standart CMD'de yalnızca önizleme. Yönetici CMD'de 4, 6, 7 ve sistem diski denetimi tamamlanmışsa ve yeniden başlatma beklenmiyorsa uygulanır. Güncelleme durumu yazma anında bir kez daha denetlenir. |
-| 13 | Onarım ve FPS ayarı | - | Her zaman atlanır. Genel onarım tam geri alma, kalıcı FPS ayarı oyun A/B ölçümü gerektirir. |
+| 6 | Oyun ve grafik tanısı | Hayır | GPU, çekirdek yükü, DPC/ISR, arka plan süreçleri, grafik özellikleri ve kararlılık olayları. |
+| 7 | Windows bütünlüğü | Evet | DISM ve SFC taraması. |
+| 8 | Bileşen deposu | Evet | DISM bileşen deposu analizi. |
+| 9 | Disk denetimi | Evet | Uygun yerel birimlerde salt okunur CHKDSK. |
+| 10 | Disk optimizasyon analizi | Evet | Disk denetimini geçen birimlerde Windows analizi. |
+| 11 | Sürücü durumu | Hayır | Ekran, ağ, ses, Bluetooth ve depolama sürücülerinin sürüm, tarih ve imza durumu. |
+| 12 | Pil sağlığı | Hayır | Dizüstünde tasarım kapasitesine göre aşınma ve döngü sayısı. Pil yoksa `Atlandı`. Aşınma %30 ve üzerinde PDF'te uyarıdır. |
+| 13 | Geri alınabilir CBS temizliği | Kısmen | Standart CMD'de önizleme. Yönetici CMD'de kurtarma, bütünlük, bileşen deposu ve sistem diski denetimleri başarılıysa ve yeniden başlatma beklenmiyorsa uygulanır. |
+| 14 | Ölçüme dayalı güç planı denemesi | Evet | `-Manifest` ile ve başarılı ön denetimlerden sonra çalışır. |
 
 Yönetici gerektiren adımlar, yükseltme atlanan standart oturumlarda `Atlandı` olarak raporlanır.
 
@@ -151,9 +152,12 @@ Disk değerlendirmesi, fiziksel ortamı birimle güvenle eşleyebildiğinde SSD/
 
 ## Oyun performansı
 
-PCFixer bir kayıt aracı kurmaz. Mevcut bir PresentMon CSV'sini veya aşağıdaki şemaya uyan gerçek ölçümü okur. Oyun FPS'si kare aralıklarından hesaplanır.
+`Gaming` komutu grafik uyumluluğunu, güç planını, sayfalama dosyasını, süreç ve disk yükünü, DPC/ISR CPU süresini ve kararlılık olaylarını okur. HAGS etkinliği Windows 11 24H2 ve sonrasında WDDM'den sorgulanır. Daha eski sistemlerde Windows grafik ayarları ve varsa kayıtlı tercih gösterilir. DXGI, ekran çıkışı için MPO desteğini, PresentMon ise yakalanan karelerin sunum modunu gösterir. Direct3D varsayılan adaptörde sınanır. Vulkan fiziksel aygıt sorgusu ve Direct3D shader cache yeteneği standart oturumda ölçülür. [WDDM özellik sorguları](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/querying-wddm-feature-support-and-enablement) · [MPO sorgusu](https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_3/nf-dxgi1_3-idxgioutput2-supportsoverlays) · [Direct3D shader cache yetenekleri](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/ne-d3d12-d3d12_shader_cache_support_flags)
+
+ACPI sıcaklıkları termal bölge verisi olarak gösterilir. CPU paket sensörü erişilemiyorsa alan boş kalır. Uygun NVIDIA sürücüsü, GPU sıcaklığı, bellek ve termal hız sınırlamasını raporlayabilir. Firmware hız kısıtlaması olayı ayrı gösterilir. [NVIDIA SMI](https://docs.nvidia.com/deploy/nvidia-smi/index.html) · [Microsoft işlemci firmware sınırı](https://learn.microsoft.com/en-us/troubleshoot/windows-server/deployment/event-id-37-windows-kernel-processor-power)
 
 ```cmd
+pcfixer.cmd -Action Gaming -Json
 pcfixer.cmd -Action Targets -Path "oyun.csv"
 pcfixer.cmd -Action Frames -Path "oyun.csv" -Application "oyun.exe"
 pcfixer.cmd -Action Compare -Manifest "ab.json" -Json
@@ -161,11 +165,32 @@ pcfixer.cmd -Action Compare -Manifest "ab.json" -Json
 
 [DirectX profilleme rehberi](https://learn.microsoft.com/en-us/windows/win32/direct2d/profiling-directx-applications) · [PresentMon CSV sütunları](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md)
 
+### Aynı zaman çizelgesinde FPS ve kaynak ölçümü
+
+1. Oyunu açın ve Görev Yöneticisi'nden işlem kimliğini alın. Var olmayan bir CSV ve JSON yolu seçin.
+2. İlk CMD penceresinde PCFixer'ı başlatın. Sayaçların başladığı mesajını gördüğünüzde ikinci pencerede PresentMon kaydını başlatın ve oyun rotasını çalıştırın.
+3. CSV tamamlandıktan sonra PCFixer aynı süreç ve swap chain için kare zamanlarını yerel QPC ile Windows sayaçlarına eşler. Çoklu swap chain varsa `Targets` ile hedefi belirleyip sonraki ölçümde `-SwapChain` kullanın.
+
+```cmd
+pcfixer.cmd -Action GameBenchmark -ProcessId 1234 -DurationSeconds 45 -Path "C:\FPS\before-1.csv" -ReportPath "C:\FPS\before-1.json"
+PresentMon.exe --process_id 1234 --v1_metrics --qpc_time --timed 30 --terminate_after_timed --output_file "C:\FPS\before-1.csv"
+```
+
+Kare kaydı bütünüyle sayaç penceresine sığmalı ve en az iki tam sayaç örneği içermelidir. 45 saniyelik sayaç penceresi, 30 saniyelik kare kaydının başlatılması için pay bırakır. Uzun karelerin çevresindeki sayaçlar olası darboğazları incelemek içindir. Yükün görüldüğü zamanın bir kareyle çakışması, tek başına kök neden göstermez. JSON raporu mevcut dosyanın üzerine yazmaz. [PresentMon kayıt seçenekleri](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md#command-line-options)
+
+WPA'nın DPC/ISR görünümünden tekil olayları dışa aktarın. İncelemek için UTF-8 CSV sütunlarını `Type,Module,DurationMs` olarak adlandırın ve süreyi noktalı milisaniye biçiminde verin. `pcfixer.cmd -Action Gaming -DpcPath "wpa.csv" -Json` komutu sürücü ve olay türüne göre toplam süre, P95 ve en uzun süreyi verir. [WPA DPC ve ISR analizi](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/cpu-analysis)
+
+Oyun içi zaman işaretlerinden ölçülen açılış ve yükleme sürelerini veya haricî donanım ölçerinden alınan fare, klavye ve kontrolcü gecikmelerini `GameBenchmark -MeasurementsPath "ek-olcum.json"` ile ekleyebilirsiniz. Türler `GameLaunch`, `LevelLoad`, `MouseLatency`, `KeyboardLatency` ve `ControllerLatency` değerleridir. Her tür için 2–200 örnek gerekir. Aynı tür ve yöntemi her tekrarda kullanın.
+
+```json
+{"Measurements":[{"Kind":"LevelLoad","Method":"Oyun içi yükleme başlangıç ve bitiş işaretleri","SamplesMs":[960,1014]}]}
+```
+
 ### Ölçüm kuralları
 
 - `Presented` sunum aralıklarını, `Displayed` ekrandaki kare aralıklarını, `CpuFrame` CPU kare aralıklarını ölçer. Varsayılan `Presented`'dir. Birden fazla uygulama, süreç veya swap chain varsa önce `Targets` ile hedefi bulun, sonra `Frames` için `-Application`, `-ProcessId` veya `-SwapChain` verin.
-- Nötr CSV başlıkları: `Application,ProcessID,SwapChainAddress,PresentedFrameTimeMs`. Diğer ölçütler `DisplayedFrameTimeMs` ve `CpuFrameTimeMs` sütunlarını kullanır. Ondalık ayırıcı nokta, birim milisaniyedir. PresentMon sunum aralıklarına dayanan iyileşme kararı için `TimeInSeconds` veya `TimeInMs` gerekir.
-- Ortalama FPS, geçerli aralık sayısının toplam saniyeye bölümüdür. %1 düşük FPS, en yavaş yüzde birlik bölümün ortalama kare süresinin FPS karşılığıdır. p95, p99 ve en uzun kare süresi mikro takılmaları gösterir.
+- Nötr CSV başlıkları `Application,ProcessID,SwapChainAddress,PresentedFrameTimeMs` alanlarını kullanır. Diğer ölçütler `DisplayedFrameTimeMs` ve `CpuFrameTimeMs` sütunlarından okunur. Ondalık ayırıcı nokta, birim milisaniyedir. PresentMon zaman doğrulaması `TimeInSeconds`, `TimeInMs` veya aynı bilgisayarda kaydedilen `TimeInQPC` kullanır.
+- Ortalama FPS, geçerli aralık sayısının toplam saniyeye bölümüdür. %1 ve %0,1 Low FPS, sırasıyla en yavaş yüzde 1 ve yüzde 0,1'lik bölümlerin ortalama kare süresinin FPS karşılığıdır. %0,1 Low FPS ve P99,9 için en az 1.000 aralık gerekir.
 - Click-to-photon ve all-input-to-photon gecikmesi yalnızca kayıtta bu ölçümler varsa gösterilir. Grup karşılaştırmasında her kayıtta eşleşen sütun ve en az 20 geçerli giriş örneği gerekir. Medyan veya p95 giriş gecikmesi 1 ms ile yüzde 5 eşiğinin büyüğünü aşarsa FPS iyileşmesi kalıcı plan için yeterli sayılmaz.
 - Aynı oyun sürümü, rota, grafik ayarları, çözünürlük, donanım, sürücü, sıcaklık koşulları ve kayıt aracı kullanın. Önce ve sonra için en az üç bağımsız tekrar alın. Her kayıt en az 1000 kare aralığı içermeli ve 30 saniye veya daha uzun planlanan süreye yüzde 5 içinde uymalıdır.
 - **Karar ölçütü:** En zayıf yeni sonuç, en iyi eski sonuca göre en az bir FPS ölçütünde yüzde 3 iyileşmeli ve hiçbir ölçüt yüzde 0,5 gerileme toleransını aşmamalıdır.
@@ -181,6 +206,8 @@ Değerleri kendi ölçümlerinize göre doldurun. `Compare` yolları çalışma 
   "Metric": "Presented",
   "BeforePath": ["C:\\FPS\\before-1.csv", "C:\\FPS\\before-2.csv", "C:\\FPS\\before-3.csv"],
   "AfterPath": ["C:\\FPS\\after-1.csv", "C:\\FPS\\after-2.csv", "C:\\FPS\\after-3.csv"],
+  "BeforeTelemetryPath": ["C:\\FPS\\before-1.json", "C:\\FPS\\before-2.json", "C:\\FPS\\before-3.json"],
+  "AfterTelemetryPath": ["C:\\FPS\\after-1.json", "C:\\FPS\\after-2.json", "C:\\FPS\\after-3.json"],
   "BeforeContext": {
     "Scenario": "Dahili benchmark, aynı rota",
     "GraphicsSettings": "1920x1080, High, VSync kapalı",
@@ -189,7 +216,7 @@ Değerleri kendi ölçümlerinize göre doldurun. `Compare` yolları çalışma 
     "WindowsBuild": "26300",
     "GameVersion": "Kurulu oyun sürümü",
     "CaptureTool": "Kullanılan kayıt aracı ve sürümü",
-    "BenchmarkDurationSeconds": 45
+    "BenchmarkDurationSeconds": 30
   },
   "AfterContext": {
     "Scenario": "Dahili benchmark, aynı rota",
@@ -199,7 +226,7 @@ Değerleri kendi ölçümlerinize göre doldurun. `Compare` yolları çalışma 
     "WindowsBuild": "26300",
     "GameVersion": "Kurulu oyun sürümü",
     "CaptureTool": "Kullanılan kayıt aracı ve sürümü",
-    "BenchmarkDurationSeconds": 45
+    "BenchmarkDurationSeconds": 30
   }
 }
 ```
@@ -212,13 +239,13 @@ pcfixer.cmd -Action PowerTrial -Manifest "ab.json"
 
 Desteklenen priz gücündeki masaüstü veya iş istasyonunda **Güç Tasarrufu → Dengeli** geçişini sınar.
 
-1. Üç başlangıç kaydını Güç Tasarrufu açıkken hazırlayın.
-2. Yeni kayıtların klasörleri hazır, dosyaları henüz oluşturulmamış olmalıdır.
-3. Üç yeni kaydı süreli pencerede sırayla alın, CSV oluşturucunun yazmayı bitirmesini bekleyin ve Enter'a basın.
+1. Üç başlangıç CSV'si ve eşleşen üç GameBenchmark JSON raporunu Güç Tasarrufu açıkken hazırlayın. Yalnızca kare karşılaştırması için `Compare` komutunda telemetri alanları isteğe bağlıdır.
+2. Sonraki kayıtların klasörlerini hazırlayın. Aday CSV ve JSON dosyaları deneme başladıktan sonra oluşturulmalıdır.
+3. Üç yeni oyun benchmarkını süreli pencerede sırayla alın. CSV ve JSON dosyalarının yazımı tamamlandığında Enter'a basın.
 
-CSV başına sınır 32 MiB'dir. PCFixer tamamlanma zamanlarını, kabul anına kadar geçen süreyi ve dosya içeriğini doğrular. Oyun, rota, sıcaklık ve grafik ayarlarının eşleşmesi operatör beyanına dayanır. `Presented` denemesi için `MsBetweenPresents` ve uyumlu zaman damgası sütunları gerekir. PresentMon sürümünüz `--v1_metrics` destekliyorsa bu sütunları eski şemada üretir.
+CSV başına sınır 32 MiB'dir. PCFixer işlem günlüğüne özgün planı kaydeder, geri yükleme noktası oluşturur ve daha sonra planı değiştirir. Kare dosyası karmasını, QPC zaman penceresini, kayıt başlangıcı ve sonundaki güç planını ve CPU, GPU, RAM ile disk sayaçlarının eşleşmesini doğrular. Oyun, rota ve grafik ayarlarının eşleşmesi operatör beyanına dayanır. `-ReportPath "sonuc.json"` tamamlanan A/B değerlendirmesini ayrı bir rapora kaydeder.
 
-Ölçüm eşiği geçilirse **K** tuşu geçişi korur. İptal, zaman aşımı, priz gücü kaybı veya doğrulama hatası geri almayı tetikler. Deneme sırasında aynı ayara başka yerden müdahale etmeyin.
+Ölçüm eşiği geçilirse **K** tuşu geçişi korur. **0** ve **Esc** ile iptal edilebilir. Zaman aşımı, priz gücü kaybı, ölçülen gerileme veya doğrulama hatası planı geri alır. Yönetici CMD'de `pcfixer.cmd -Action AutoMaintenance -Manifest "ab.json"` aynı denemeyi bakım sonuna ekler.
 
 [Powercfg komutları](https://learn.microsoft.com/en-us/windows-hardware/design/device-experiences/powercfg-command-line-options) · [PresentMon kayıt seçenekleri](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md#command-line-options)
 

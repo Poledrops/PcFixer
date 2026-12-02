@@ -50,11 +50,11 @@ function Write-PCFixerHealthReport {
 }
 
 function Read-PCFixerLocalJson {
-    param([Parameter(Mandatory)][string]$Path)
+    param([Parameter(Mandatory)][string]$Path, [int]$MaximumBytes = 64KB)
     $fullPath = Resolve-PCFixerLocalDataFile -Path $Path -Extension '.json'
     $stream = [IO.File]::Open($fullPath, 'Open', 'Read', 'Read')
     try {
-        if ($stream.Length -gt 64KB) { throw 'Yerel, en fazla 64 KiB bir JSON dosyası gerekir.' }
+        if ($stream.Length -gt $MaximumBytes) { throw ('JSON dosyası {0} KiB sınırını aşıyor.' -f ($MaximumBytes / 1KB)) }
         $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8, $true, 4096, $true)
         try { $content = $reader.ReadToEnd() | ConvertFrom-Json -ErrorAction Stop }
         finally { $reader.Dispose() }
@@ -87,12 +87,16 @@ function Get-PCFixerComparisonOptions {
     foreach ($key in @('Application','Metric','Format','BeforeProcessId','AfterProcessId','BeforeSwapChain','AfterSwapChain')) {
         if ($document.PSObject.Properties[$key]) { $options[$key] = $document.$key }
     }
+    foreach ($key in @('BeforeTelemetryPath','AfterTelemetryPath')) {
+        if ($document.PSObject.Properties[$key]) { $options[$key] = [string[]]@($document.$key) }
+    }
     $options
 }
 
 function Show-PCFixerComparison {
     param($Comparison)
-    $rows = foreach ($key in @('AverageFps','OnePercentLowFps','MeanFrameTimeMs','P95FrameTimeMs','P99FrameTimeMs')) {
+    $rows = foreach ($key in @('AverageFps','OnePercentLowFps','PointOnePercentLowFps','MeanFrameTimeMs','P95FrameTimeMs','P99FrameTimeMs','P999FrameTimeMs')) {
+        if (-not $Comparison.Before.PSObject.Properties[$key]) { continue }
         [pscustomobject]@{
             Metric = $key
             Before = [Math]::Round($Comparison.Before.$key, 3)
@@ -101,6 +105,12 @@ function Show-PCFixerComparison {
         }
     }
     $rows | Format-Table -AutoSize | Out-Host
+    if ($Comparison.PSObject.Properties['Telemetry'] -and $Comparison.Telemetry) {
+        Write-Host 'Oyun sırasında kaynak karşılaştırması' -ForegroundColor Cyan
+        $Comparison.Telemetry.Metrics | Format-Table -AutoSize | Out-Host
+        Write-Host ("GPU sıcaklık kısıtlaması | Önce {0} | Sonra {1}" -f $Comparison.Telemetry.ThermalBefore, $Comparison.Telemetry.ThermalAfter)
+        $Comparison.Telemetry.ExternalMeasurements | Format-Table -AutoSize | Out-Host
+    }
     foreach ($item in $Comparison.InputLatency.PSObject.Properties) {
         if ($null -eq $item.Value) { continue }
         Write-Host ("Giriş gecikmesi | {0}" -f $item.Name) -ForegroundColor Cyan

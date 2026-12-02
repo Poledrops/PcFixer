@@ -63,8 +63,9 @@ function Invoke-PCFixerVerification {
     $compat = Get-PCFixerCompatibility
     if ($compat.IsAdministrator) { throw 'Test paketini standart CMD oturumunda çalıştırın.' }
     $project = Split-Path -Parent $PSScriptRoot
-    $suites = @('Assessment','Health','StorageHealth','Performance','ProcessTrace','Transactions','Drivers','Battery','ReportExport','PdfReport','History','AutomaticMaintenance','Integration','Verification')
-    $stages = $suites.Count + 2
+    $suites = @('Assessment','Health','StorageHealth','Performance','ProcessTrace','Gaming','Transactions','Drivers','Battery','ReportExport','PdfReport','History','AutomaticMaintenance','Integration','Verification')
+    $liveActions = @('FullAudit','Performance','Gaming')
+    $stages = $suites.Count + $liveActions.Count
     $step = 0
     $testDirectory = Join-Path $project 'Tests'
 
@@ -80,7 +81,7 @@ function Invoke-PCFixerVerification {
         [pscustomobject]@{ Test = $suite; Status = $run.Status; ExitCode = $run.ExitCode; Seconds = $run.Seconds; Detail = $run.Detail }
     })
 
-    $live = @(foreach ($action in @('FullAudit','Performance')) {
+    $live = @(foreach ($action in $liveActions) {
         if ($Progress) { $null = & $Progress ([int][Math]::Floor(100.0 * $step / $stages)) ("Canlı kontrol | {0}" -f $action) }
         $step++
         $run = Invoke-PCFixerVerificationChild -ScriptPath (Join-Path $project 'PCFixer.ps1') -Arguments ("-Action {0} -Json" -f $action)
@@ -104,6 +105,20 @@ function Invoke-PCFixerVerification {
                     if (@($observed.PSObject.Properties.Value) -contains 'Unavailable' -or
                         @($observed.PSObject.Properties.Value) -contains 'Partial' -or
                         @($observed.PSObject.Properties.Value) -contains 'Unknown') { $status = 'Partial' }
+                }
+                elseif ($action -eq 'Gaming') {
+                    if ($null -eq $report.Graphics -or $null -eq $report.Thermal -or @($report.Summary).Count -lt 4) { throw 'Schema' }
+                    $missing = @($report.UnavailableCounters)
+                    $observed = [pscustomobject]@{
+                        Direct3D = $(if ($report.Graphics.Direct3DDefaultAdapter) { 'Observed' } else { 'Unavailable' })
+                        Vulkan = $report.Graphics.Vulkan.State
+                        HardwareScheduling = $report.Graphics.HagsEffectiveState
+                        Thermal = $report.Thermal.State
+                        UnavailableCounters = $missing
+                    }
+                    if ($missing.Count -or $observed.Direct3D -eq 'Unavailable' -or $observed.Vulkan -ne 'Observed' -or $observed.Thermal -eq 'Unavailable') {
+                        $status = 'Partial'
+                    }
                 }
                 else {
                     if ($null -eq $report.Samples -or @($report.Samples).Count -lt 2) { throw 'Schema' }

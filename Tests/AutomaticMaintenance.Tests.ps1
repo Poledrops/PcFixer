@@ -54,6 +54,10 @@ function Get-PCFixerSystemPerformance {
     param($Samples, $IntervalSeconds)
     [pscustomobject]@{ Samples = @(1..$Samples); UnavailableCounters = @() }
 }
+function Get-PCFixerGamingAudit {
+    param($Compatibility, $Profile, $Performance, $EventDays)
+    [pscustomobject]@{ Summary = @(); Events = @() }
+}
 function Invoke-PCFixerSystemCheck {
     param([string]$Check, [string]$DriveLetter, [scriptblock]$StopRequested, [switch]$QuietProgress)
     $script:events.Add(('{0}:{1}' -f $Check, $DriveLetter))
@@ -79,6 +83,7 @@ function Invoke-PCFixerProtectedLogCleanup {
 $normal = Invoke-PCFixerAutomaticMaintenance
 Assert-MaintenanceTest (-not $normal.Failed -and ($script:events -join ',') -eq 'Profile,Health,Preview') 'Standard sessions must only read and preview.'
 Assert-MaintenanceTest (@($normal.Results | Where-Object Durum -eq 'Önizleme').Count -eq 1) 'Standard session should report the cleanup candidate.'
+Assert-MaintenanceTest ($null -ne $normal.Context.Gaming) 'Main maintenance must include the gaming audit.'
 
 $script:adminSession = $true
 $script:events.Clear()

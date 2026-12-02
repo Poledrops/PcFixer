@@ -21,7 +21,12 @@ function Get-PCFixerSystemPerformance {
     [CmdletBinding()]
     param(
         [ValidateRange(2, 15)][int]$Samples = 3,
-        [ValidateRange(1, 10)][int]$IntervalSeconds = 1
+        [ValidateRange(1, 10)][int]$IntervalSeconds = 1,
+        [ValidateRange(5,300)][int]$DurationSeconds,
+        [int]$TargetProcessId,
+        [switch]$Gaming,
+        [scriptblock]$StopRequested,
+        [scriptblock]$Progress
     )
 
     $unavailable = [System.Collections.Generic.HashSet[string]]::new()
@@ -31,8 +36,14 @@ function Get-PCFixerSystemPerformance {
     $gpuClass = 'Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine'
     $timer = [Diagnostics.Stopwatch]::StartNew()
 
-    $captured = for ($index = 0; $index -lt $Samples; $index++) {
-        if ($index -gt 0) { Start-Sleep -Seconds $IntervalSeconds }
+    $startUtc = [datetime]::UtcNow
+    $captured = @(for ($index = 0; $index -lt $(if ($DurationSeconds) { 300 } else { $Samples }); $index++) {
+        if ($index -gt 0) {
+            if ($DurationSeconds -and $index -ge $DurationSeconds) { break }
+            Start-Sleep -Seconds $IntervalSeconds
+        }
+        if (($StopRequested -and (& $StopRequested)) -or ($DurationSeconds -and $timer.Elapsed.TotalSeconds -ge $DurationSeconds)) { break }
+        $sampleStartQpc = [Diagnostics.Stopwatch]::GetTimestamp()
         $processor = Get-PCFixerCounterData $processorClass @('Name', 'PercentProcessorTime') "Name='_Total'" $unavailable
         $memory = Get-PCFixerCounterData $memoryClass @('AvailableMBytes', 'CommittedBytes', 'CommitLimit', 'PagesInputPersec') -Unavailable $unavailable
         $disk = Get-PCFixerCounterData $diskClass @('Name', 'DiskBytesPersec', 'CurrentDiskQueueLength') "Name='_Total'" $unavailable
@@ -55,7 +66,7 @@ function Get-PCFixerSystemPerformance {
             if ($gpuMaximum -gt 100 -or $gpuMaximum -lt 0) { $gpuMaximum = $null }
         }
 
-        [pscustomobject]@{
+        $sample = [ordered]@{
             TimestampUtc = [datetime]::UtcNow
             ElapsedSeconds = $timer.Elapsed.TotalSeconds
             CpuPercent = $(if ($processor) { $processor.PercentProcessorTime })
@@ -67,7 +78,18 @@ function Get-PCFixerSystemPerformance {
             DiskQueueLength = $(if ($disk) { $disk.CurrentDiskQueueLength })
             BusiestGpuEnginePercent = $gpuMaximum
         }
-    }
+        if ($Gaming) {
+            $sample.Gaming = Get-PCFixerGamingCounterSample -Unavailable $unavailable -TargetProcessId $TargetProcessId
+            if ($TargetProcessId -and $index % 5 -eq 0) { $sample.NvidiaThermal = @(Get-PCFixerNvidiaThermal) }
+            $sample.StartQpc = $sampleStartQpc
+            $sample.EndQpc = [Diagnostics.Stopwatch]::GetTimestamp()
+        }
+        $sample.CompletedUtc = [datetime]::UtcNow
+        [pscustomobject]$sample
+        if ($Progress -and $DurationSeconds) {
+            $null = & $Progress ([int][Math]::Min(99, [Math]::Floor(100 * $timer.Elapsed.TotalSeconds / $DurationSeconds))) 'Oyun kaynakları ölçülüyor.'
+        }
+    })
     $timer.Stop()
 
     $topMemory = foreach ($process in Get-Process -ErrorAction SilentlyContinue) {
@@ -88,6 +110,8 @@ function Get-PCFixerSystemPerformance {
     }
 
     [pscustomobject]@{
+        StartedUtc = $startUtc
+        FinishedUtc = [datetime]::UtcNow
         Samples = @($captured)
         ObservationSeconds = $timer.Elapsed.TotalSeconds
         UnavailableCounters = @($unavailable | Sort-Object)
@@ -230,6 +254,7 @@ function Get-PCFixerFrameCsvCore {
             $latencyOptions = [ordered]@{
                 ClickToPhoton = @('MsClickToPhotonLatency', 'ClickToPhotonLatency')
                 AllInputToPhoton = @('MsAllInputToPhotonLatency', 'AllInputToPhotonLatency')
+                PcInputToDisplaySubmission = @('MsPCLatency')
             }
             foreach ($name in $latencyOptions.Keys) {
                 $column = $latencyOptions[$name] | Where-Object { $columns.ContainsKey($_) } | Select-Object -First 1
@@ -241,12 +266,17 @@ function Get-PCFixerFrameCsvCore {
         }
         $timestampColumn = $null
         $timestampFactor = 1.0
+        $isQpc = $false
         if (-not $ListTargets -and $Format -eq 'PresentMon' -and $Metric -eq 'Presented') {
             if ($columns.ContainsKey('TimeInSeconds')) {
                 $timestampColumn = 'TimeInSeconds'
                 $timestampFactor = 1000.0
             } elseif ($columns.ContainsKey('TimeInMs')) {
                 $timestampColumn = 'TimeInMs'
+            } elseif ($columns.ContainsKey('TimeInQPC')) {
+                $timestampColumn = 'TimeInQPC'
+                $timestampFactor = 1000.0 / [Diagnostics.Stopwatch]::Frequency
+                $isQpc = $true
             }
         }
 
@@ -257,6 +287,10 @@ function Get-PCFixerFrameCsvCore {
         $missing = 0
         $selection = $null
         $previousTimestamp = $null
+        $firstTimestamp = $null
+        $spikes = [Collections.Generic.List[object]]::new()
+        $presentModes = @{}
+        $weakestSpike = 0
         $continuityVerified = $true
         $sawFirstDisplayInterval = $false
         $culture = [Globalization.CultureInfo]::InvariantCulture
@@ -291,6 +325,13 @@ function Get-PCFixerFrameCsvCore {
             if ($ListTargets) { continue }
             if ($targets.Count -gt 1) { throw 'Birden çok oyun işlemi veya görüntü zinciri var. Önce CSV hedeflerini listeleyip tek bir hedef seçin.' }
             $selectedRows++
+            if ($Format -eq 'PresentMon' -and $columns.ContainsKey('PresentMode')) {
+                $mode = $fields[$columns['PresentMode']]
+                if ($mode -match '\A[A-Za-z0-9: _-]{1,64}\z') {
+                    if (-not $presentModes.ContainsKey($mode)) { $presentModes[$mode] = 0 }
+                    $presentModes[$mode]++
+                }
+            }
 
             foreach ($name in $latencyColumns.Keys) {
                 $rawLatency = $fields[$columns[$latencyColumns[$name]]]
@@ -306,13 +347,15 @@ function Get-PCFixerFrameCsvCore {
             $timestamp = 0.0
             if ($timestampColumn) {
                 if (-not [double]::TryParse($fields[$columns[$timestampColumn]], $numberStyle, $culture, [ref]$timestamp) -or
-                    [double]::IsNaN($timestamp) -or [double]::IsInfinity($timestamp) -or $timestamp -lt 0 -or $timestamp -gt 1e12) {
+                    [double]::IsNaN($timestamp) -or [double]::IsInfinity($timestamp) -or $timestamp -lt 0 -or $timestamp -gt $(if ($isQpc) { 9e15 } else { 1e12 }) -or
+                    ($isQpc -and $timestamp -ne [Math]::Truncate($timestamp))) {
                     throw "CSV satırı $line geçersiz zaman damgası içeriyor."
                 }
             }
             # An interval ending at the first selected present may start outside the measured segment.
             if ($Format -eq 'PresentMon' -and $Metric -eq 'Presented' -and $selectedRows -eq 1) {
                 $previousTimestamp = $timestamp
+                $firstTimestamp = $timestamp
                 continue
             }
             $raw = $fields[$columns[$metricColumn]]
@@ -340,6 +383,14 @@ function Get-PCFixerFrameCsvCore {
                 if ($clockMs -le 0 -or [math]::Abs($clockMs - $ms) -gt [math]::Max(0.1, $ms * 0.001)) { $continuityVerified = $false }
                 $previousTimestamp = $timestamp
             }
+            if ($isQpc -and ($spikes.Count -lt 12 -or $ms -gt $spikes[$weakestSpike].FrameTimeMs)) {
+                $point = [pscustomobject]@{ Qpc = [long]$timestamp; FrameTimeMs = $ms }
+                if ($spikes.Count -lt 12) { $spikes.Add($point) } else { $spikes[$weakestSpike] = $point }
+                $weakestSpike = 0
+                for ($i = 1; $i -lt $spikes.Count; $i++) {
+                    if ($spikes[$i].FrameTimeMs -lt $spikes[$weakestSpike].FrameTimeMs) { $weakestSpike = $i }
+                }
+            }
             $intervals.Add($ms)
         }
 
@@ -358,7 +409,10 @@ function Get-PCFixerFrameCsvCore {
         $slowCount = [int][math]::Ceiling($count * 0.01)
         $slowSum = 0.0
         for ($index = $count - $slowCount; $index -lt $count; $index++) { $slowSum += $values[$index] }
-        $latency = [ordered]@{ ClickToPhoton = $null; AllInputToPhoton = $null }
+        $slowestCount = [int][math]::Ceiling($count * 0.001)
+        $slowestSum = 0.0
+        for ($index = $count - $slowestCount; $index -lt $count; $index++) { $slowestSum += $values[$index] }
+        $latency = [ordered]@{ ClickToPhoton = $null; AllInputToPhoton = $null; PcInputToDisplaySubmission = $null }
         foreach ($name in $latencyColumns.Keys) {
             $latency[$name] = Get-PCFixerFrameLatencySummary $latencyColumns[$name] $latencySamples[$name]
         }
@@ -376,12 +430,19 @@ function Get-PCFixerFrameCsvCore {
             MeasuredSeconds = $sum / 1000.0
             AverageFps = 1000.0 * $count / $sum
             OnePercentLowFps = 1000.0 * $slowCount / $slowSum
+            PointOnePercentLowFps = $(if ($count -ge 1000) { 1000.0 * $slowestCount / $slowestSum })
             MeanFrameTimeMs = $sum / $count
             P95FrameTimeMs = $values[[int][math]::Ceiling($count * 0.95) - 1]
             P99FrameTimeMs = $values[[int][math]::Ceiling($count * 0.99) - 1]
+            P999FrameTimeMs = $(if ($count -ge 1000) { $values[[int][math]::Ceiling($count * 0.999) - 1] })
             LongestFrameTimeMs = $values[$count - 1]
             InputLatency = [pscustomobject]$latency
             TimestampValidated = [bool]$timestampColumn
+            TimestampColumn = $timestampColumn
+            FirstPresentQpc = $(if ($isQpc) { [long]$firstTimestamp })
+            LastPresentQpc = $(if ($isQpc) { [long]$previousTimestamp })
+            LongFrames = @($spikes.ToArray() | Sort-Object FrameTimeMs -Descending)
+            PresentModes = @($presentModes.GetEnumerator() | Sort-Object Value -Descending | Select-Object @{n='Mode';e={$_.Name}},@{n='Count';e={$_.Value}})
             FileSha256 = $fileHash
             IntervalSha256 = $sequenceHash
         }
@@ -433,10 +494,10 @@ function Get-PCFixerFrameGroupSummary {
 function Compare-PCFixerFrameInputLatency {
     param([object[]]$Before, [object[]]$After)
 
-    $comparison = [ordered]@{ ClickToPhoton = $null; AllInputToPhoton = $null }
-    foreach ($name in @('ClickToPhoton', 'AllInputToPhoton')) {
-        $beforeRuns = @($Before | ForEach-Object { if ($_.PSObject.Properties['InputLatency']) { $_.InputLatency.$name } })
-        $afterRuns = @($After | ForEach-Object { if ($_.PSObject.Properties['InputLatency']) { $_.InputLatency.$name } })
+    $comparison = [ordered]@{ ClickToPhoton = $null; AllInputToPhoton = $null; PcInputToDisplaySubmission = $null }
+    foreach ($name in @('ClickToPhoton', 'AllInputToPhoton', 'PcInputToDisplaySubmission')) {
+        $beforeRuns = @($Before | ForEach-Object { if ($_.PSObject.Properties['InputLatency'] -and $_.InputLatency.PSObject.Properties[$name]) { $_.InputLatency.$name } })
+        $afterRuns = @($After | ForEach-Object { if ($_.PSObject.Properties['InputLatency'] -and $_.InputLatency.PSObject.Properties[$name]) { $_.InputLatency.$name } })
         $measurements = @($beforeRuns + $afterRuns | Where-Object { $null -ne $_ })
         if ($measurements.Count -ne ($Before.Count + $After.Count) -or
             @($measurements | Where-Object { $_.SampleCount -lt 20 }).Count -gt 0 -or
@@ -492,8 +553,12 @@ function Compare-PCFixerFrameMeasurements {
     )
 
     $beforeDuration = Assert-PCFixerFrameContexts -BeforeContext $BeforeContext -AfterContext $AfterContext
+    $fpsMetrics = @('AverageFps', 'OnePercentLowFps', 'PointOnePercentLowFps')
     $metrics = @('AverageFps', 'OnePercentLowFps', 'MeanFrameTimeMs', 'P95FrameTimeMs', 'P99FrameTimeMs')
     $all = @($Before) + @($After)
+    if (@($all | Where-Object { $_.FrameIntervals -lt 1000 }).Count -eq 0) {
+        $metrics += @('PointOnePercentLowFps', 'P999FrameTimeMs')
+    }
     $first = $all[0]
     $files = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $sequences = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -515,8 +580,8 @@ function Compare-PCFixerFrameMeasurements {
             $measurement.MeasuredSeconds -gt 1.05 * $beforeDuration) { $shortCapture = $true }
     }
 
-    $beforeSummary = Get-PCFixerFrameGroupSummary $Before
-    $afterSummary = Get-PCFixerFrameGroupSummary $After
+    $beforeSummary = Get-PCFixerFrameGroupSummary $Before -Properties $metrics
+    $afterSummary = Get-PCFixerFrameGroupSummary $After -Properties $metrics
     $delta = [ordered]@{}
     $deltaPercent = [ordered]@{}
     foreach ($property in $metrics) {
@@ -531,15 +596,15 @@ function Compare-PCFixerFrameMeasurements {
     } elseif ($beforeDuration -lt 30 -or $shortCapture) {
         $reason = 'Her tekrar en az 1000 kare aralığı içermeli ve en az 30 saniyelik planlanan süreye yüzde 5 içinde uymalıdır.'
     } elseif ($first.Format -eq 'PresentMon' -and $first.Metric -eq 'Presented' -and @($all | Where-Object { -not $_.TimestampValidated }).Count -gt 0) {
-        $reason = 'Sunulan karelerin sürekliliğini doğrulamak için TimeInSeconds veya TimeInMs sütunu gerekir.'
+        $reason = 'Sunulan karelerin sürekliliğini doğrulamak için TimeInSeconds, TimeInMs veya yerel TimeInQPC sütunu gerekir.'
     } else {
         $fpsImproved = $false
         $regression = $false
         foreach ($property in $metrics) {
             $old = $Before | Measure-Object -Property $property -Minimum -Maximum
             $new = $After | Measure-Object -Property $property -Minimum -Maximum
-            if ($property -in @('AverageFps', 'OnePercentLowFps')) {
-                if ($new.Minimum -ge $old.Maximum * 1.03) { $fpsImproved = $true }
+            if ($property -in $fpsMetrics) {
+                if ($property -ne 'PointOnePercentLowFps' -and $new.Minimum -ge $old.Maximum * 1.03) { $fpsImproved = $true }
                 if ($new.Minimum -lt $old.Maximum * 0.995) { $regression = $true }
             } else {
                 if ($new.Maximum -gt $old.Minimum * 1.005) { $regression = $true }
@@ -595,7 +660,9 @@ function Compare-PCFixerFrameCsv {
         [ValidateRange(1, [int]::MaxValue)][int]$BeforeProcessId,
         [string]$BeforeSwapChain,
         [ValidateRange(1, [int]::MaxValue)][int]$AfterProcessId,
-        [string]$AfterSwapChain
+        [string]$AfterSwapChain,
+        [ValidateCount(1,15)][string[]]$BeforeTelemetryPath,
+        [ValidateCount(1,15)][string[]]$AfterTelemetryPath
     )
 
     $beforeSelector = @{ Format = $Format; Metric = $Metric }
@@ -607,5 +674,11 @@ function Compare-PCFixerFrameCsv {
     if ($AfterSwapChain) { $afterSelector.SwapChain = $AfterSwapChain }
     $beforeMeasurements = foreach ($path in $BeforePath) { Measure-PCFixerFrameCsv -Path $path @beforeSelector }
     $afterMeasurements = foreach ($path in $AfterPath) { Measure-PCFixerFrameCsv -Path $path @afterSelector }
-    Compare-PCFixerFrameMeasurements -Before @($beforeMeasurements) -After @($afterMeasurements) -BeforeContext $BeforeContext -AfterContext $AfterContext
+    $comparison = Compare-PCFixerFrameMeasurements -Before @($beforeMeasurements) -After @($afterMeasurements) -BeforeContext $BeforeContext -AfterContext $AfterContext
+    if ($BeforeTelemetryPath -or $AfterTelemetryPath) {
+        $beforeTelemetry = @(Read-PCFixerGamingTelemetry $BeforeTelemetryPath $comparison.BeforeRuns $BeforeContext['WindowsBuild'])
+        $afterTelemetry = @(Read-PCFixerGamingTelemetry $AfterTelemetryPath $comparison.AfterRuns $AfterContext['WindowsBuild'])
+        Add-PCFixerGamingTelemetryComparison $comparison $beforeTelemetry $afterTelemetry
+    }
+    $comparison
 }
