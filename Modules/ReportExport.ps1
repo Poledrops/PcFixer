@@ -49,15 +49,25 @@ function ConvertTo-PCFixerMaintenanceHtml {
         if ($Export.PSObject.Properties['DisplayRefresh']) {
             ConvertTo-PCFixerHtmlTable 'Ekran yenileme hızı' $Export.DisplayRefresh
         }
+        if ($Export.PSObject.Properties['HistoryTrend']) {
+            New-PCFixerHistoryTrendHtml $Export.HistoryTrend
+        }
     ) -join "`n"
     $meta = '{0} · {1} · {2}' -f $Export.GeneratedUtc, $Export.Windows, $status
+    New-PCFixerHtmlDocument -Title 'PCFixer bakım raporu' -Meta $meta -Sections $sections
+}
+
+function New-PCFixerHtmlDocument {
+    param([string]$Title, [string]$Meta, [string]$Sections)
+
+    $safeTitle = [Net.WebUtility]::HtmlEncode($Title)
 @"
 <!doctype html>
 <html lang="tr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PCFixer bakım raporu</title>
+<title>$safeTitle</title>
 <style>
 :root { --bg:#fff; --fg:#1b1f24; --muted:#59636e; --line:#d1d9e0; --head:#f6f8fa; --accent:#0969da; }
 @media (prefers-color-scheme: dark) { :root { --bg:#0d1117; --fg:#e6edf3; --muted:#8b949e; --line:#30363d; --head:#161b22; --accent:#4493f8; } }
@@ -65,7 +75,8 @@ body { margin:0; padding:24px 16px; background:var(--bg); color:var(--fg); font:
 main { max-width:1000px; margin:0 auto; }
 h1 { margin:0 0 4px; font-size:1.6rem; }
 h2 { margin:28px 0 8px; font-size:1.1rem; color:var(--accent); }
-.meta, .empty { color:var(--muted); margin:0; }
+h3 { margin:16px 0 6px; font-size:1rem; }
+.meta, .empty, .muted { color:var(--muted); margin:0; }
 .scroll { overflow-x:auto; }
 table { border-collapse:collapse; width:100%; }
 th, td { text-align:left; vertical-align:top; padding:6px 10px; border:1px solid var(--line); }
@@ -74,13 +85,45 @@ th { background:var(--head); }
 </head>
 <body>
 <main>
-<h1>PCFixer bakım raporu</h1>
-<p class="meta">$([Net.WebUtility]::HtmlEncode($meta))</p>
-$sections
+<h1>$safeTitle</h1>
+<p class="meta">$([Net.WebUtility]::HtmlEncode($Meta))</p>
+$Sections
 </main>
 </body>
 </html>
 "@
+}
+
+function Get-PCFixerNewReportPath {
+    param([string]$Path)
+
+    $full = [IO.Path]::GetFullPath($Path)
+    $directory = [IO.Path]::GetDirectoryName($full)
+    if (-not [IO.Directory]::Exists($directory)) { throw 'Rapor klasörü bulunamadı. Önce klasörü oluşturun.' }
+    if ([IO.File]::Exists($full) -or [IO.Directory]::Exists($full)) { throw 'Rapor dosyası zaten var. Üzerine yazılmaz, yeni bir ad seçin.' }
+    $full
+}
+
+function Write-PCFixerNewReportFile {
+    param([string]$Path, [string]$Text)
+
+    $temporary = Join-Path ([IO.Path]::GetDirectoryName($Path)) ('.pcfixer-' + [guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [IO.File]::WriteAllText($temporary, $Text, [Text.UTF8Encoding]::new($false))
+        [IO.File]::Move($temporary, $Path)
+    }
+    finally { [IO.File]::Delete($temporary) }
+    $Path
+}
+
+function Export-PCFixerHistoryReport {
+    param([object[]]$Entries, [Parameter(Mandatory)][string]$Path)
+
+    if ([IO.Path]::GetExtension($Path) -ne '.html') { throw 'Bakım geçmişi grafiği için rapor yolu .html ile bitmelidir.' }
+    $full = Get-PCFixerNewReportPath -Path $Path
+    $history = Get-PCFixerHistoryTrend -Entries $Entries
+    $html = New-PCFixerHtmlDocument -Title 'PCFixer bakım geçmişi' -Meta 'Yerel bakım kayıtları' -Sections (New-PCFixerHistoryTrendHtml $history)
+    Write-PCFixerNewReportFile -Path $full -Text $html
 }
 
 # Writes a new .html or .json report. Existing files are never overwritten, and the report
@@ -90,10 +133,7 @@ function Export-PCFixerMaintenanceReport {
 
     $extension = [IO.Path]::GetExtension($Path).ToLowerInvariant()
     if ($extension -notin @('.html', '.json')) { throw 'Rapor yolu .html veya .json ile bitmelidir.' }
-    $full = [IO.Path]::GetFullPath($Path)
-    $directory = [IO.Path]::GetDirectoryName($full)
-    if (-not [IO.Directory]::Exists($directory)) { throw 'Rapor klasörü bulunamadı. Önce klasörü oluşturun.' }
-    if ([IO.File]::Exists($full) -or [IO.Directory]::Exists($full)) { throw 'Rapor dosyası zaten var. Üzerine yazılmaz, yeni bir ad seçin.' }
+    $full = Get-PCFixerNewReportPath -Path $Path
 
     $compatibility = Get-PCFixerCompatibility
     $export = [pscustomobject]@{
@@ -113,11 +153,10 @@ function Export-PCFixerMaintenanceReport {
             $export | Add-Member -NotePropertyName DisplayRefresh -NotePropertyValue @($Report.Context.Gaming.DisplayRefresh)
         }
     }
+    if ($extension -eq '.html' -and $Report.PSObject.Properties['HistoryTrend']) {
+        $export | Add-Member -NotePropertyName HistoryTrend -NotePropertyValue $Report.HistoryTrend
+    }
     $text = if ($extension -eq '.json') { ConvertTo-Json -InputObject $export -Depth 8 }
             else { ConvertTo-PCFixerMaintenanceHtml $export }
-    $bytes = [Text.UTF8Encoding]::new($false).GetBytes($text)
-    $stream = [IO.File]::Open($full, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
-    try { $stream.Write($bytes, 0, $bytes.Length) }
-    finally { $stream.Dispose() }
-    $full
+    Write-PCFixerNewReportFile -Path $full -Text $text
 }

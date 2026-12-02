@@ -4,6 +4,7 @@ Set-StrictMode -Version 2.0
 . (Join-Path $PSScriptRoot '..\Modules\Assessment.ps1')
 . (Join-Path $PSScriptRoot '..\Modules\PdfReport.ps1')
 . (Join-Path $PSScriptRoot '..\Modules\History.ps1')
+. (Join-Path $PSScriptRoot '..\Modules\ReportExport.ps1')
 
 function Assert-HistoryTest {
     param([bool]$Condition, [string]$Message)
@@ -20,6 +21,16 @@ function New-Report {
                 Memory = [pscustomobject]@{ AvailablePercent = $Memory; CommittedPercent = 40 }
             }
         }
+    }
+}
+
+function New-HistoryTestEntry {
+    param([datetime]$Time, [int]$Warnings, [int]$Criticals, [hashtable]$Drives)
+    [pscustomobject]@{
+        Date = $Time.ToUniversalTime().ToString('o')
+        Warnings = $Warnings
+        Criticals = $Criticals
+        Volumes = @(foreach ($drive in $Drives.Keys) { [pscustomobject]@{ Drive = $drive; FreePercent = $Drives[$drive] } })
     }
 }
 
@@ -48,7 +59,39 @@ try {
     [IO.File]::WriteAllText($path, '{bozuk', [Text.Encoding]::UTF8)
     Assert-HistoryTest (@(Read-PCFixerHistory -Path $path).Count -eq 0) 'Corrupt history must read as empty.'
     Assert-HistoryTest ((ConvertTo-Json -InputObject (New-PCFixerHistorySnapshot -Report (New-Report 50)) -Depth 5) -notmatch 'Machine|User') 'Snapshot must not hold identifiers.'
+
+    $localTime = [datetime]::new(2026, 12, 2, 18, 0, 0, [DateTimeKind]::Local)
+    $chartEntries = @(
+        New-HistoryTestEntry $localTime.AddDays(-29) 2 1 @{ C = 39.5; D = 80 }
+        New-HistoryTestEntry $localTime.AddDays(-15) 4 2 @{ C = 25 }
+        New-HistoryTestEntry $localTime.AddHours(-1) 0 1 @{ C = 0; D = 72.5; E = 101 }
+        New-HistoryTestEntry $localTime.AddHours(-2) 7 3 @{ C = 5; D = 74 }
+        New-HistoryTestEntry $localTime.AddDays(-30) 99 99 @{ Z = 100 }
+        New-HistoryTestEntry $localTime.AddMinutes(1) 99 99 @{ Z = 100 }
+        [pscustomobject]@{ Date = 'invalid'; Volumes = @() }
+    )
+    $historyTrend = Get-PCFixerHistoryTrend -Entries $chartEntries -Now $localTime
+    Assert-HistoryTest (($historyTrend.Days.Offset -join ',') -eq '0,14,29') 'The 30-day timeline includes its end dates and preserves gaps between maintenance days.'
+    $today = $historyTrend.Days[-1]
+    Assert-HistoryTest ($today.Warnings -eq 0 -and $today.Volumes['C'] -eq 0 -and $today.Volumes['D'] -eq 72.5) 'The newest daily observation replaces older observations and preserves zero values.'
+    Assert-HistoryTest (-not $historyTrend.Days[1].Volumes.ContainsKey('D') -and -not $today.Volumes.ContainsKey('E')) 'Missing and out-of-range disk measurements are excluded.'
+    $chartMarkup = New-PCFixerHistoryTrendHtml $historyTrend
+    Assert-HistoryTest (([regex]::Matches($chartMarkup, 'role="img"')).Count -eq 2 -and $chartMarkup.Contains('02.12.2026 · 0%') -and -not $chartMarkup.Contains('>Z:')) 'Both trend plots render with bounded daily data and genuine zero measurements.'
+    $emptyMarkup = New-PCFixerHistoryTrendHtml (Get-PCFixerHistoryTrend -Entries @() -Now $localTime)
+    Assert-HistoryTest ($emptyMarkup.Contains('kayıtlı bakım yok') -and -not $emptyMarkup.Contains('<svg')) 'An empty history must explain why the chart has no points.'
+
+    $maintenanceReport = New-Report 14
+    foreach ($property in @('Findings', 'DriverFindings', 'Recommendations')) {
+        $maintenanceReport | Add-Member -NotePropertyName $property -NotePropertyValue @()
+    }
+    Add-PCFixerReportTrend -Report $maintenanceReport -Path $path
+    Assert-HistoryTest ($maintenanceReport.HistoryTrend.Days.Count -eq 1) 'Maintenance attaches the latest saved entry to its history chart.'
+    $maintenanceHtml = Export-PCFixerMaintenanceReport -Report $maintenanceReport -Path (Join-Path $dir 'maintenance.html')
+    Assert-HistoryTest (([IO.File]::ReadAllText($maintenanceHtml)).Contains('Son 30 günün bakım trendi')) 'Maintenance HTML includes the chart.'
+    Assert-HistoryTest ((New-PCFixerPdfHtml -Report $maintenanceReport).Contains('Son 30 günün bakım trendi')) 'Maintenance PDF markup includes the chart.'
+    $historyHtml = Export-PCFixerHistoryReport -Entries @(Read-PCFixerHistory -Path $path) -Path (Join-Path $dir 'history.html')
+    Assert-HistoryTest (([Net.WebUtility]::HtmlDecode([IO.File]::ReadAllText($historyHtml))).Contains('PCFixer bakım geçmişi')) 'The stored history can be exported without running maintenance.'
 }
 finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
 
-Write-Host 'History tests passed (append, compare, cap, corrupt file, cancelled run).'
+Write-Host 'History tests passed (append, compare, cap, cancelled run, 30-day window, data gaps and chart export).'

@@ -58,6 +58,7 @@ pcfixer.cmd -Action AutoMaintenance -ReportPath "C:\Raporlar\bakim.pdf"    Rapor
 pcfixer.cmd -Action Drivers -Json             Ekran, ağ, ses, Bluetooth ve depolama sürücüleri
 pcfixer.cmd -Action Battery -Json             Pil kapasitesi, aşınma ve döngü sayısı
 pcfixer.cmd -Action History -Json             Önceki bakım sonuçları (en çok 50 kayıt)
+pcfixer.cmd -Action History -ReportPath ".\bakim-gecmisi.html"    Son 30 günün grafiği
 pcfixer.cmd -Action Profile -Json             Donanım, RAM, disk, ağ ve başlangıç profili
 pcfixer.cmd -Action Performance -Json         Gerçek Windows sayaçları
 pcfixer.cmd -Action Gaming -Json              Oyun ayarları, grafik, sıcaklık, sürücü ve kaynak tanısı
@@ -120,7 +121,14 @@ function Invoke-PCFixerAction {
         }
         'Drivers' { Write-PCFixerReport (Get-PCFixerDriverAssessment) -Json:$Json }
         'Battery' { Write-PCFixerReport (Get-PCFixerBatteryAssessment) -Json:$Json }
-        'History' { Write-PCFixerReport @(Read-PCFixerHistory) -Json:$Json }
+        'History' {
+            $entries = @(Read-PCFixerHistory)
+            if ($ReportPath) {
+                $saved = Export-PCFixerHistoryReport -Entries $entries -Path $ReportPath
+                if (-not $Json) { Write-Host ('Bakım geçmişi grafiği kaydedildi | {0}' -f $saved) -ForegroundColor Cyan; return }
+            }
+            Write-PCFixerReport $entries -Json:$Json
+        }
         'Profile' {
             $stageProgress = $null
             if (-not $Json) { $stageProgress = { param($Percent,$Stage) Write-PCFixerProgress $Percent $Stage } }

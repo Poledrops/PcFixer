@@ -229,6 +229,86 @@ function New-PCFixerColumnChartSvg {
     $svg.ToString()
 }
 
+function New-PCFixerHistoryPlot {
+    param($History, [object[]]$Series, [string]$Metric, [double]$Maximum, [string]$Unit, [string]$Title)
+
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $svg = [Text.StringBuilder]::new()
+    [void]$svg.AppendFormat('<svg viewBox="0 0 640 164" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="{0}" style="display:block;width:100%;height:auto">', (ConvertTo-PCFixerHtmlText $Title))
+    [void]$svg.Append('<rect width="640" height="164" fill="#fff" rx="6"/>')
+    for ($tick = 0; $tick -le 4; $tick++) {
+        $y = 130 - 28 * $tick
+        $label = ('{0:0}{1}' -f ($Maximum * $tick / 4), $Unit)
+        [void]$svg.AppendFormat('<line x1="54" y1="{0}" x2="603" y2="{0}" stroke="#d5dce5"/><text x="47" y="{1}" text-anchor="end" font-size="12" fill="#415163">{2}</text>', $y, ($y + 4), $label)
+    }
+    foreach ($offset in @(0, 7, 14, 21, 29)) {
+        $x = 54 + ($offset * 549.0 / 29)
+        $date = $History.StartDate.AddDays($offset).ToString('dd.MM', $culture)
+        [void]$svg.AppendFormat($culture, '<line x1="{0:0.##}" y1="18" x2="{0:0.##}" y2="130" stroke="#edf0f4"/><text x="{0:0.##}" y="151" text-anchor="middle" font-size="12" fill="#415163">{1}</text>', $x, $date)
+    }
+
+    foreach ($entry in $Series) {
+        $path = [Text.StringBuilder]::new()
+        $markers = [Text.StringBuilder]::new()
+        $next = 'M'
+        foreach ($day in $History.Days) {
+            $value = if ($Metric -eq 'Volumes') { $day.Volumes[$entry.Key] } else { $day.($entry.Key) }
+            if ($null -eq $value) { $next = 'M'; continue }
+            $x = 54 + ($day.Offset * 549.0 / 29)
+            $y = 130 - (112.0 * $value / $Maximum)
+            $detail = '{0} · {1} · {2}{3}' -f $entry.Label, $History.StartDate.AddDays($day.Offset).ToString('dd.MM.yyyy', $culture), (Format-PCFixerNumber $value '0.#'), $Unit
+            [void]$path.AppendFormat($culture, '{0}{1:0.##} {2:0.##} ', $next, $x, $y)
+            [void]$markers.AppendFormat($culture, '<circle cx="{0:0.##}" cy="{1:0.##}" r="{2:0.#}" fill="{3}" stroke="{3}" stroke-width="1.5"><title>{4}</title></circle>', $x, $y, $entry.Radius, $entry.Color, (ConvertTo-PCFixerHtmlText $detail))
+            $next = 'L'
+        }
+        [void]$svg.AppendFormat('<path d="{0}" stroke="{1}" stroke-width="2.5" fill="none"/>{2}', $path, $entry.Color, $markers)
+    }
+    [void]$svg.Append('</svg><div style="display:flex;flex-wrap:wrap;gap:4px 12px">')
+    foreach ($entry in $Series) {
+        [void]$svg.AppendFormat('<span style="white-space:nowrap"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:{0};margin-right:4px"></span>{1}</span>', $entry.Color, (ConvertTo-PCFixerHtmlText $entry.Label))
+    }
+    [void]$svg.Append('</div>')
+    $svg.ToString()
+}
+
+function New-PCFixerHistoryTrendHtml {
+    param($History)
+
+    $heading = '<h2>Son 30 günün bakım trendi</h2>'
+    if (-not $History.Days.Count) { return ('<section class="keep">' + $heading + '<p class="muted">Bu aralıkta kayıtlı bakım yok.</p></section>') }
+
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $start = $History.StartDate.ToString('dd.MM.yyyy', $culture)
+    $end = $History.StartDate.AddDays(29).ToString('dd.MM.yyyy', $culture)
+    $drives = @($History.Days | ForEach-Object { $_.Volumes.Keys } | Sort-Object -Unique)
+    $colors = @('#1f5fa8', '#137c64', '#8c48a6', '#b45c17', '#a22e65', '#506449', '#176e82', '#644d24')
+    $volumes = @(for ($index = 0; $index -lt $drives.Count; $index++) {
+        $color = if ($index -lt $colors.Count) { $colors[$index] } else { 'hsl({0}, 74%, 38%)' -f (($index * 137) % 360) }
+        @{ Key = $drives[$index]; Label = ($drives[$index] + ':'); Color = $color; Radius = 3.5 }
+    })
+    $alerts = @(
+        @{ Key = 'Criticals'; Label = 'Kritik'; Color = '#b42a30'; Radius = 4.6 }
+        @{ Key = 'Warnings'; Label = 'Uyarı'; Color = '#9b5d00'; Radius = 2.7 }
+    )
+    $counts = @($History.Days | ForEach-Object { $_.Warnings; $_.Criticals } | Where-Object { $null -ne $_ })
+    $diskPlot = if ($volumes.Count) { New-PCFixerHistoryPlot -History $History -Series $volumes -Metric 'Volumes' -Maximum 100 -Unit '%' -Title 'Sürücü başına boş alan yüzdesi' }
+        else { '<p class="muted">Disk alanı ölçümü yok.</p>' }
+    $alertPlot = if ($counts.Count) {
+        $alertMax = 4 * [Math]::Max(1, [Math]::Ceiling(($counts | Measure-Object -Maximum).Maximum / 4))
+        New-PCFixerHistoryPlot -History $History -Series $alerts -Metric 'Alerts' -Maximum $alertMax -Title 'Günlük uyarı ve kritik bulgu sayısı'
+    }
+    else { '<p class="muted">Uyarı veya kritik bulgu sayısı kaydedilmemiş.</p>' }
+
+    @"
+<section class="keep">
+$heading
+<p class="muted">$start – $end · $($History.Days.Count) gün kayıtlı. Noktalar her günün son bakımını gösterir.</p>
+<h3>Disk boş alanı</h3>$diskPlot
+<h3>Uyarı ve kritik bulgu sayısı</h3>$alertPlot
+</section>
+"@
+}
+
 function New-PCFixerProgressBar {
     param([double]$Percent, [string]$Color, [string]$Label)
     $width = [Math]::Max(0, [Math]::Min(100, $Percent)).ToString('0.#', [Globalization.CultureInfo]::InvariantCulture)
@@ -525,6 +605,8 @@ tr { break-inside: avoid; } tbody tr:nth-child(even) td { background: var(--soft
         [void]$html.Append('<h2>8. Önceki bakıma göre değişim</h2>')
         [void]$html.Append((ConvertTo-PCFixerPdfTable -Headers @('Alan', 'Değişim', 'Ayrıntı') -NoWrap @(0, 1) -Rows $trendRows))
     }
+    $historyTrend = Get-PCFixerProp $Report 'HistoryTrend'
+    if ($null -ne $historyTrend) { [void]$html.Append((New-PCFixerHistoryTrendHtml $historyTrend)) }
 
     [void]$html.Append('<div class="note"><b>Kapsam ve sınırlar.</b> Bu rapor PCFixer tarafından yerel olarak üretildi. Hiçbir veri dışarı gönderilmedi. Raporda bilgisayar adı, hesap adı, seri numarası veya aygıt kimliği yer almaz. Standart oturumda DISM, SFC, CHKDSK ve CBS temizliği çalışmaz. Değerlendirme, Windows&#39;un bildirdiği sayaç ve durumlara dayanır, bir güvenlik denetiminin yerini tutmaz.</div>')
     [void]$html.Append('</body></html>')

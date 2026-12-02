@@ -43,6 +43,49 @@ function Read-PCFixerHistory {
     catch { @() }
 }
 
+function Get-PCFixerHistoryTrend {
+    param([object[]]$Entries, [datetimeoffset]$Now = [datetimeoffset]::Now)
+
+    $end = $Now.LocalDateTime.Date
+    $start = $end.AddDays(-29)
+    $culture = [Globalization.CultureInfo]::InvariantCulture
+    $daily = @{}
+    foreach ($entry in $Entries) {
+        $instant = [datetimeoffset]::MinValue
+        $date = Get-PCFixerProp $entry 'Date'
+        if ($date -is [datetime]) { $instant = [datetimeoffset]$date }
+        elseif (-not [datetimeoffset]::TryParse([string]$date, $culture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$instant)) { continue }
+        if ($instant -gt $Now) { continue }
+        $offset = ($instant.LocalDateTime.Date - $start).Days
+        if ($offset -lt 0 -or $offset -gt 29) { continue }
+        if ($daily.ContainsKey($offset) -and $daily[$offset].Time -gt $instant) { continue }
+        $daily[$offset] = @{ Time = $instant; Entry = $entry }
+    }
+
+    $days = @(foreach ($offset in ($daily.Keys | Sort-Object)) {
+        $entry = $daily[$offset].Entry
+        $volumes = @{}
+        foreach ($volume in @(Get-PCFixerList $entry 'Volumes')) {
+            $drive = [string](Get-PCFixerProp $volume 'Drive')
+            $percent = 0.0
+            if ($drive -match '\A[A-Za-z]\z' -and
+                [double]::TryParse([string](Get-PCFixerProp $volume 'FreePercent'), [Globalization.NumberStyles]::Float, $culture, [ref]$percent) -and
+                $percent -ge 0 -and $percent -le 100) {
+                $volumes[$drive.ToUpperInvariant()] = $percent
+            }
+        }
+        $warnings = 0
+        $criticals = 0
+        [pscustomobject]@{
+            Offset = [int]$offset
+            Volumes = $volumes
+            Warnings = $(if ([int]::TryParse([string](Get-PCFixerProp $entry 'Warnings'), [ref]$warnings) -and $warnings -ge 0) { $warnings } else { $null })
+            Criticals = $(if ([int]::TryParse([string](Get-PCFixerProp $entry 'Criticals'), [ref]$criticals) -and $criticals -ge 0) { $criticals } else { $null })
+        }
+    })
+    [pscustomobject]@{ StartDate = $start; Days = $days }
+}
+
 # Appends atomically (temp file + move) and keeps only the newest entries.
 function Add-PCFixerHistoryEntry {
     param([Parameter(Mandatory)]$Snapshot, [string]$Path = (Get-PCFixerHistoryPath))
@@ -104,9 +147,11 @@ function Save-PCFixerHistoryAndCompare {
 
 # Records the run, attaches the comparison to the report (for the PDF/HTML) and prints it.
 function Add-PCFixerReportTrend {
-    param($Report)
-    $trend = @(Save-PCFixerHistoryAndCompare -Report $Report)
+    param($Report, [string]$Path = (Get-PCFixerHistoryPath))
+    $trend = @(Save-PCFixerHistoryAndCompare -Report $Report -Path $Path)
     $Report | Add-Member -NotePropertyName Trend -NotePropertyValue $trend -Force
+    $historyTrend = Get-PCFixerHistoryTrend -Entries @(Read-PCFixerHistory -Path $Path)
+    $Report | Add-Member -NotePropertyName HistoryTrend -NotePropertyValue $historyTrend -Force
     if ($trend.Count) {
         Write-Host 'Önceki bakıma göre değişim' -ForegroundColor Cyan
         $trend | Format-Table -Wrap -AutoSize | Out-Host
