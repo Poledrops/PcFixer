@@ -49,6 +49,68 @@ function Write-PCFixerHealthReport {
     Write-PCFixerReport @($Report.Findings)
 }
 
+function Write-PCFixerIncidentTimeline {
+    param($Report, [switch]$Json, [string]$Title = 'Çökme ve sistem olayları çizelgesi')
+    if ($Json) { Write-PCFixerReport $Report -Json; return }
+
+    $toLocal = {
+        param([string]$Utc)
+        ([datetimeoffset]::Parse($Utc, [Globalization.CultureInfo]::InvariantCulture)).ToLocalTime().ToString('yyyy-MM-dd HH:mm:ss zzz')
+    }
+    Write-Host $Title -ForegroundColor Cyan
+    Write-Host ('Yerel saat aralığı {0} – {1}' -f (& $toLocal $Report.StartUtc), (& $toLocal $Report.EndUtc))
+    if ($Report.Availability -eq 'Unavailable') { Write-Host 'Windows Sistem günlüğü okunamadı.' -ForegroundColor Yellow; return }
+    if ($Report.Availability -eq 'Partial') { Write-Host 'Sistem günlüğü bu aralığı kısmen kapsıyor veya bazı sorgular tamamlanamadı.' -ForegroundColor Yellow }
+    if ($Report.Truncated) { Write-Host ('En yeni {0} kayıt gösteriliyor.' -f $Report.Events.Count) }
+    if (-not $Report.Events.Count) { Write-Host 'Okunabilen kayıtlarda seçili türlerden olay bulunamadı.'; return }
+
+    $labels = @{
+        HardwareWhea = 'Donanım (WHEA)'
+        DiskIo = 'Disk G/Ç'
+        StorageTimeout = 'Depolama zaman aşımı'
+        FileSystemNtfs = 'NTFS dosya sistemi'
+        KernelPower41 = 'Beklenmedik yeniden başlatma'
+        UnexpectedShutdown6008 = 'Beklenmedik kapanma'
+        BugCheck1001 = 'Mavi ekran (BugCheck)'
+    }
+    $Report.Events | ForEach-Object {
+        [pscustomobject]@{ 'Yerel saat' = & $toLocal $_.TimeUtc; Olay = $labels[$_.Signal]; Kimlik = $_.EventId; Kaynak = $_.Provider }
+    } | Format-Table -Wrap -AutoSize | Out-Host
+    Write-Host 'Aynı kapanma birden fazla kayıt oluşturabilir. Yakın zamanlı olaylar olası bir bağlantıyı gösterir.'
+}
+
+function Write-PCFixerQuickCheck {
+    param($Report, [switch]$Json)
+    if ($Json) { Write-PCFixerReport $Report -Json; return }
+
+    $protectionText = {
+        param($Enabled)
+        if ($null -eq $Enabled) { 'Bilinmiyor' } elseif ($Enabled) { 'Açık' } else { 'Kapalı' }
+    }
+    Write-Host 'Hızlı kontrol' -ForegroundColor Cyan
+    foreach ($drive in $Report.Disk.Volumes) {
+        Write-Host ('{0}: boş alan %{1} ({2:N1} GB)' -f $drive.DriveLetter, $drive.FreePercent, ($drive.FreeBytes / 1GB))
+    }
+    if (-not $Report.Disk.Volumes.Count -and $Report.Disk.Availability -eq 'Available') { Write-Host 'Yerel sabit sürücü bulunamadı.' }
+    if ($Report.Disk.Availability -ne 'Available') { Write-Host 'Bazı yerel sürücülerin boş alanı okunamadı.' -ForegroundColor Yellow }
+    $mode = switch ($Report.Defender.RunningMode) {
+        'Normal' { 'Normal' }
+        { $_ -in @('Passive','SxS Passive Mode') } { 'Pasif' }
+        'EDR Block Mode' { 'EDR engelleme modu' }
+        default { 'Bilinmiyor' }
+    }
+    Write-Host ('Defender modu {0} | Gerçek zamanlı koruma {1}' -f $mode, (& $protectionText $Report.Defender.RealTimeProtectionEnabled))
+    $profiles = @{ Domain = 'Etki alanı'; Private = 'Özel'; Public = 'Genel' }
+    $firewall = foreach ($profile in $Report.Firewall.Profiles) {
+        '{0} {1}' -f $profiles[$profile.Name], (& $protectionText $profile.Enabled)
+    }
+    Write-Host ('Güvenlik duvarı | {0}' -f ($firewall -join ' · '))
+    $restart = @{ Required = 'Yeniden başlatma gerekiyor'; NotReported = 'Güncelleme için yeniden başlatma beklenmiyor'; Unknown = 'Yeniden başlatma durumu okunamadı' }
+    Write-Host ('Windows Update | {0}' -f $restart[$Report.WindowsUpdate.State])
+    Write-Host ''
+    Write-PCFixerIncidentTimeline $Report.Timeline -Title 'Son önemli sistem olayları'
+}
+
 function Read-PCFixerLocalJson {
     param([Parameter(Mandatory)][string]$Path, [int]$MaximumBytes = 64KB)
     $fullPath = Resolve-PCFixerLocalDataFile -Path $Path -Extension '.json'

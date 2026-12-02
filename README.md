@@ -32,12 +32,18 @@ Açılış ekranında:
 | Tuş | İşlev |
 | --- | --- |
 | **1** | Oyun tanısını, ekran yenileme denemesini ve sistem bakımını başlatır |
+| **2** | Hızlı kontrolü açar |
+| **3** | Çökme ve sistem olayları çizelgesini açar |
 | **0** | Güvenli çıkış |
 | **M** | Ayrıntılı menü (seçenek numarası + Enter). `*` yönetici gerektiren işlemleri işaretler. |
 
 Başlatıcı `RemoteSigned` politikasını yalnızca kendi PowerShell işleminde kullanır. Kurumsal yürütme politikaları önceliğini korur. Kuruluşunuz kod imzası gerektiriyorsa betikleri dağıtmadan önce imzalayın. [Windows PowerShell yürütme ilkeleri](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1)
 
-`pcfixer.cmd` standart oturumda açılırsa kendini **yönetici olarak yeniden başlatır** (UAC onayı ister, yeni pencere `cmd /k` ile açık kalır). `-Action Verify`, `-Action Gaming`, `-Action GameBenchmark`, `-Action Compare` ve `-Action DisplayRefresh` komutları standart oturumda çalışır. Yükseltmeyi atlamak için `set PCFIXER_NO_ELEVATE=1` kullanın. Onay verilmezse program başlamaz. Yükseltilen pencerenin çıkış kodu çağırana iletilmez.
+`pcfixer.cmd` standart oturumda açılırsa kendini **yönetici olarak yeniden başlatır** (UAC onayı ister, yeni pencere `cmd /k` ile açık kalır). `-Action QuickCheck`, `-Action IncidentTimeline`, `-Action Verify`, `-Action Gaming`, `-Action GameBenchmark`, `-Action Compare` ve `-Action DisplayRefresh` komutları standart oturumda çalışır. Yükseltmeyi atlamak için `set PCFIXER_NO_ELEVATE=1` kullanın. Onay verilmezse program başlamaz. Yükseltilen pencerenin çıkış kodu çağırana iletilmez.
+
+**Hızlı kontrol** yerel sabit sürücülerin boş alanını, Defender ve güvenlik duvarı durumunu, Windows Update'in yeniden başlatma gereksinimini ve en yeni beş seçili sistem olayını gösterir.
+
+**Çökme ve sistem olayları çizelgesi** mavi ekran, beklenmedik kapanma, donanım ve disk olaylarını en yeniden eskiye sıralar. Saat sorusunda Enter varsayılan olarak son yedi günü gösterir. Olayın yerel saatini `2026-12-01 20:15` biçiminde girerek o dakikanın 15 dakika öncesini ve sonrasını inceleyebilirsiniz. Görünüm en çok 100 olay gösterir ve günlük kapsamı eksikse bunu bildirir. Saat, olay türü, kaynak ve olay kimliği gösterilir.
 
 ## Otomatik bakım
 
@@ -69,7 +75,7 @@ Yönetici gerektiren adımlar, yükseltme atlanan standart oturumlarda `Atlandı
 
 ### PDF raporu
 
-Bakım bittiğinde PCFixer kurumsal düzenli bir **PDF raporunu masaüstüne** kaydeder: `PCFixer-Bakim-Raporu-yyyyMMdd-HHmmss.pdf`. Rapor A4, Türkçe karakterli ve sayfa numaralıdır. İçeriği:
+Bakım bittiğinde PCFixer **PDF raporunu masaüstüne** `PCFixer-Bakim-Raporu-yyyyMMdd-HHmmss.pdf` adıyla kaydeder. Rapor A4 boyutunda, Türkçe ve sayfa numaralıdır. CMD ve PDF’in ilk sayfasındaki **Şimdi ne yapmalıyım?** özeti en fazla üç bulgu gösterir. Kritik bulgular önce gelir ve her bulgunun yanında dayanağı ile sıradaki adım yer alır. Ayrıntılı raporda şu bölümler bulunur.
 
 1. Genel değerlendirme (sağlıklı / uyarı / kritik) ve özet kartları
 2. Bakım adımları ve durum dağılımı grafiği
@@ -116,6 +122,8 @@ Tüm komutlar `pcfixer.cmd -Action <Ad>` biçimindedir. Raporlayan komutlar `-Js
 | --- | --- | --- |
 | Sistem profili | `-Action Profile -Json` | Windows sürümü, CPU, GPU, sürücü, anakart, bellek, disk, ağ, başlangıç girdileri ve öneriler |
 | Birleşik sağlık denetimi | `-Action FullAudit -EventDays 14 -Json` | Profil, güvenlik, olay eğilimleri, disk güvenilirliği ve kurtarma durumu |
+| Hızlı kontrol | `-Action QuickCheck -Json` | Disk alanı, güvenlik, yeniden başlatma ve son beş seçili olay |
+| Olay çizelgesi | `-Action IncidentTimeline -EventDays 7` | Seçili sistem olayları. `-IncidentTime "2026-12-01 20:15"` belirli bir yerel saate odaklanır. `-Json` desteklenir. |
 | Uygulama doğrulaması | `-Action Verify -Json` | Test paketleri, canlı raporlar, sağlayıcı erişimi ve doğrulama sınırları |
 | Güvenlik ve olaylar | `-Action Health -EventDays 7` | Defender, güvenlik duvarı ilkesi, Windows Update yeniden başlatma durumu, sistem olayları |
 | Depolama sağlığı | `-Action StorageHealth -Json` | Disk güvenilirlik sayaçları, BitLocker durumu, geri yükleme noktası özeti |

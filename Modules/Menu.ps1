@@ -215,11 +215,15 @@ function Write-PCFixerDashboard {
 
     if ($MainMenu) {
         $scope = if ($Compatibility.IsAdministrator) { 'Uygun CBS günlükleri sıkıştırılabilir.' } else { 'Standart oturumda analiz ve önizleme.' }
-        $entries = @(
+        $choices = @(
             '1  Analiz, bakım ve optimizasyon'
-            '0  Güvenli çıkış'
+            '2  Hızlı kontrol'
+            '3  Çökme ve sistem olayları çizelgesi'
             'M  Ayrıntılı menü'
             'H  Komut yardımı'
+            '0  Güvenli çıkış'
+        )
+        $entries = $choices + @(
             ''
             $scope
             'Bakımda 0, adım bitince durdurur.'
@@ -234,7 +238,7 @@ function Write-PCFixerDashboard {
             }
             $entryIndex = $index - $top
             $entry = if ($entryIndex -ge 0 -and $entryIndex -lt $entries.Count) { $entries[$entryIndex] } else { '' }
-            $color = if ($entryIndex -ge 0 -and $entryIndex -lt 4) { 'Cyan' } else { 'Gray' }
+            $color = if ($entryIndex -ge 0 -and $entryIndex -lt $choices.Count) { 'Cyan' } else { 'Gray' }
             if ($entry.Length -le $bodyWidth) { Write-Host $entry -ForegroundColor $color }
             else {
                 # Keep the key and label on the same logical entry even in a narrow console.

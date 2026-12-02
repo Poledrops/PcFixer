@@ -58,35 +58,53 @@ function Get-PCFixerAssessmentItems {
     $profile = Get-PCFixerProp $context 'Profile'
     $drivers = Get-PCFixerProp $context 'Drivers'
     $items = [Collections.Generic.List[object]]::new()
-    function Add-Item([string]$Level, [string]$Area, [string]$Text) {
-        $items.Add([pscustomobject]@{ Level = $Level; Area = $Area; Text = $Text })
+    function Add-Item([string]$Level, [string]$Area, [string]$Text, [string]$NextStep) {
+        $items.Add([pscustomobject]@{ Level = $Level; Area = $Area; Text = $Text; NextStep = $NextStep })
     }
 
     $defender = Get-PCFixerProp $health 'Defender'
-    if ($null -eq $defender -or (Get-PCFixerProp $defender 'Availability') -ne 'Available') {
-        Add-Item 'info' 'Microsoft Defender' 'Durum bu oturumda okunamadı.'
+    $mode = Get-PCFixerProp $defender 'RunningMode'
+    $antivirus = Get-PCFixerProp $defender 'AntivirusEnabled'
+    $realTime = Get-PCFixerProp $defender 'RealTimeProtectionEnabled'
+    if ($mode -in @('Passive', 'SxS Passive Mode', 'EDR Block Mode')) {
+        Add-Item 'info' 'Microsoft Defender' 'Defender pasif veya EDR modunda çalışıyor. Etkin antivirüs sağlayıcısı ayrıca doğrulanabilir.'
     }
-    elseif ((Get-PCFixerProp $defender 'AntivirusEnabled') -and (Get-PCFixerProp $defender 'RealTimeProtectionEnabled')) {
-        if (Get-PCFixerProp $defender 'SignaturesOutOfDate') { Add-Item 'warn' 'Microsoft Defender' 'Gerçek zamanlı koruma açık ancak imzalar güncel değil.' }
-        else { Add-Item 'ok' 'Microsoft Defender' 'Antivirüs ve gerçek zamanlı koruma açık, imzalar güncel.' }
+    elseif ($mode -eq 'Normal' -and ($false -eq $antivirus -or $false -eq $realTime)) {
+        Add-Item 'crit' 'Microsoft Defender' 'Antivirüs veya gerçek zamanlı koruma kapalı görünüyor.' 'Windows Güvenliği > Virüs ve tehdit koruması ekranında etkin antivirüsü ve koruma durumunu kontrol edin.'
     }
-    else { Add-Item 'crit' 'Microsoft Defender' 'Antivirüs veya gerçek zamanlı koruma kapalı görünüyor.' }
+    elseif ($true -eq $antivirus -and $true -eq $realTime) {
+        if (Get-PCFixerProp $defender 'SignaturesOutOfDate') { Add-Item 'warn' 'Microsoft Defender' 'Gerçek zamanlı koruma açık ancak imzalar güncel değil.' 'Windows Güvenliği > Virüs ve tehdit koruması > Koruma güncelleştirmeleri ekranını açın.' }
+        elseif ($false -eq (Get-PCFixerProp $defender 'SignaturesOutOfDate')) { Add-Item 'ok' 'Microsoft Defender' 'Antivirüs ve gerçek zamanlı koruma açık, imzalar güncel.' }
+        else { Add-Item 'info' 'Microsoft Defender' 'Koruma açık. İmza güncelliği okunamadı.' }
+    }
+    else { Add-Item 'info' 'Microsoft Defender' 'Koruma durumu bu oturumda tam okunamadı.' }
 
     $firewall = Get-PCFixerProp $health 'Firewall'
     $profiles = @(Get-PCFixerList $firewall 'Profiles')
-    if ($null -eq $firewall -or (Get-PCFixerProp $firewall 'Availability') -ne 'Available' -or $profiles.Count -eq 0) {
+    $disabledProfiles = @($profiles | Where-Object { $false -eq (Get-PCFixerProp $_ 'Enabled') })
+    if ($disabledProfiles.Count) {
+        $names = @($disabledProfiles | ForEach-Object { $script:PCFixerFirewallNames[[string](Get-PCFixerProp $_ 'Name')] } | Where-Object { $_ }) -join ', '
+        $evidence = if ($names) { "Kapalı profiller $names." } else { 'En az bir güvenlik duvarı profili kapalı.' }
+        Add-Item 'crit' 'Güvenlik duvarı' $evidence 'Windows Güvenliği > Güvenlik duvarı ve ağ koruması ekranında bağlı ağın profilini kontrol edin.'
+    }
+    elseif ($null -eq $firewall -or (Get-PCFixerProp $firewall 'Availability') -ne 'Available' -or $profiles.Count -eq 0) {
         Add-Item 'info' 'Güvenlik duvarı' 'Durum bu oturumda okunamadı.'
     }
-    elseif (@($profiles | Where-Object { -not (Get-PCFixerProp $_ 'Enabled') }).Count -eq 0) {
-        Add-Item 'ok' 'Güvenlik duvarı' 'Etki alanı, özel ve genel profillerin tümü etkin.'
-    }
-    else { Add-Item 'crit' 'Güvenlik duvarı' 'En az bir güvenlik duvarı profili kapalı.' }
+    else { Add-Item 'ok' 'Güvenlik duvarı' 'Okunan profiller etkin.' }
 
     switch (Get-PCFixerProp (Get-PCFixerProp $health 'WindowsUpdate') 'State') {
         'NotReported' { Add-Item 'ok' 'Windows Update' 'Yeniden başlatma beklemiyor.' }
-        'Required' { Add-Item 'warn' 'Windows Update' 'Yeniden başlatma gerekiyor. Değişiklik gerektiren bakım ertelenir.' }
+        'Required' { Add-Item 'warn' 'Windows Update' 'Windows Update bir yeniden başlatma gerektiğini bildirdi.' 'Açık çalışmalarınızı kaydedin ve uygun olduğunda Windows Update üzerinden yeniden başlatın.' }
         default { Add-Item 'info' 'Windows Update' 'Yeniden başlatma durumu okunamadı.' }
     }
+
+    $storage = Get-PCFixerProp $context 'Storage'
+    $physicalDisks = @(Get-PCFixerList (Get-PCFixerProp $storage 'PhysicalDisks') 'Devices')
+    $unhealthyDisks = @($physicalDisks | Where-Object ReportedHealth -eq 'Unhealthy')
+    $diskWarnings = @($physicalDisks | Where-Object ReportedHealth -eq 'Warning')
+    $reviewDisks = 'Önemli dosyalarınızın yedeğini doğrulayın. Ayrıntılı menüde 21 ile Disk ve kurtarma raporunu açın.'
+    if ($unhealthyDisks.Count) { Add-Item 'crit' 'Fiziksel disk sağlığı' ('Windows {0} fiziksel diskin sağlıksız olduğunu bildirdi.' -f $unhealthyDisks.Count) $reviewDisks }
+    if ($diskWarnings.Count) { Add-Item 'warn' 'Fiziksel disk sağlığı' ('Windows {0} fiziksel disk için sağlık uyarısı bildirdi.' -f $diskWarnings.Count) $reviewDisks }
 
     foreach ($volume in @(Get-PCFixerList (Get-PCFixerProp $profile 'Disk') 'Volumes')) {
         $size = Get-PCFixerProp $volume 'SizeBytes'
@@ -95,8 +113,9 @@ function Get-PCFixerAssessmentItems {
         $freePercent = 100.0 * $free / $size
         $name = '{0}: sürücüsü' -f (Get-PCFixerProp $volume 'DriveLetter')
         $text = '{0} boş alan (%{1}).' -f (Format-PCFixerGigabytes $free), (Format-PCFixerNumber $freePercent 'N1')
-        if ($freePercent -lt 10) { Add-Item 'crit' $name ($text + ' Kritik düşük, temizlik önerilir.') }
-        elseif ($freePercent -lt 20) { Add-Item 'warn' $name ($text + ' Boş alan azalıyor.') }
+        $reviewSpace = 'Ayarlar > Sistem > Depolama ekranında bu sürücüde en çok alanı kullanan kategoriyi inceleyin.'
+        if ($freePercent -lt 10) { Add-Item 'crit' $name ($text + ' Boş alan %10 eşiğinin altında.') $reviewSpace }
+        elseif ($freePercent -lt 20) { Add-Item 'warn' $name ($text + ' Boş alan %20 eşiğinin altında.') $reviewSpace }
         else { Add-Item 'ok' $name $text }
     }
 
@@ -105,22 +124,26 @@ function Get-PCFixerAssessmentItems {
     $committed = Get-PCFixerProp $memory 'CommittedPercent'
     if ($null -ne $available) {
         $text = 'Kullanılabilir bellek %{0}, işlenen (commit) bellek %{1}.' -f (Format-PCFixerNumber $available 'N0'), (Format-PCFixerNumber $committed 'N0')
-        if ($available -lt 10 -or ($null -ne $committed -and $committed -gt 85)) { Add-Item 'warn' 'Bellek' ($text + ' Bellek baskısı yüksek.') }
+        if ($available -lt 10 -or ($null -ne $committed -and $committed -gt 85)) { Add-Item 'warn' 'Bellek' ($text + ' Bellek baskısı yüksek.') 'Görev Yöneticisi > İşlemler ekranında Bellek sütununa göre sıralayıp en çok bellek kullanan uygulamaları inceleyin.' }
         else { Add-Item 'ok' 'Bellek' $text }
     }
 
-    $signals = @(Get-PCFixerList (Get-PCFixerProp $health 'Reliability') 'Signals')
+    $reliability = Get-PCFixerProp $health 'Reliability'
+    $signals = @(Get-PCFixerList $reliability 'Signals')
     $critical = @($signals | Where-Object { (Get-PCFixerProp $_ 'Signal') -ne 'FileSystemNtfs' -and (Get-PCFixerProp $_ 'ObservedCount') -gt 0 })
     $ntfs = @($signals | Where-Object { (Get-PCFixerProp $_ 'Signal') -eq 'FileSystemNtfs' -and (Get-PCFixerProp $_ 'ObservedCount') -gt 0 })
-    if ($signals.Count -eq 0) { Add-Item 'info' 'Sistem kararlılığı' 'Olay günlüğü sinyalleri okunamadı.' }
-    elseif ($critical.Count -gt 0) { Add-Item 'warn' 'Sistem kararlılığı' 'Donanım, disk, güç veya çökme olayları görüldü. Ayrıntılar olay grafiğinde.' }
-    elseif ($ntfs.Count -gt 0) { Add-Item 'info' 'Sistem kararlılığı' ('Kritik olay yok. {0} NTFS olayı kaydedildi, birim denetimiyle incelenebilir.' -f (Get-PCFixerProp $ntfs[0] 'ObservedCount')) }
+    if ($critical.Count -gt 0) {
+        $observed = ($critical | Measure-Object -Property ObservedCount -Sum).Sum
+        Add-Item 'warn' 'Sistem kararlılığı' ("{0} olay türünde {1} kayıt okundu." -f $critical.Count, $observed) 'Ana menüde 3 ile Çökme ve sistem olayları çizelgesini açın ve sorunun yaşandığı saati inceleyin.'
+    }
+    elseif ($ntfs.Count -gt 0) { Add-Item 'info' 'Sistem kararlılığı' ('Okunan kayıtlarda {0} NTFS olayı bulundu.' -f (Get-PCFixerProp $ntfs[0] 'ObservedCount')) }
+    elseif ($signals.Count -eq 0 -or (Get-PCFixerProp $reliability 'Availability') -in @('Unavailable', 'Partial')) { Add-Item 'info' 'Sistem kararlılığı' 'Olay günlüğü kapsamı eksik veya okunamadı.' }
     else { Add-Item 'ok' 'Sistem kararlılığı' 'Seçili donanım, disk, güç ve çökme olaylarından kayıt yok.' }
 
     $unsigned = @(@(Get-PCFixerList $drivers 'Findings') | Where-Object { (Get-PCFixerProp $_ 'Severity') -eq 'Warning' })
     $stale = @(@(Get-PCFixerList $drivers 'Findings') | Where-Object { (Get-PCFixerProp $_ 'Severity') -eq 'Info' })
     if ((Get-PCFixerProp $drivers 'SourceState') -ne 'Available') { Add-Item 'info' 'Sürücüler' 'Sürücü envanteri okunamadı.' }
-    elseif ($unsigned.Count -gt 0) { Add-Item 'warn' 'Sürücüler' ('{0} imzasız sürücü bildirildi.' -f $unsigned.Count) }
+    elseif ($unsigned.Count -gt 0) { Add-Item 'warn' 'Sürücüler' ('{0} imzasız sürücü bildirildi.' -f $unsigned.Count) 'Sürücü durumu bölümünde adı geçen aygıtı bulun ve üreticisinin resmî sürücü paketini kontrol edin.' }
     elseif ($stale.Count -gt 0) { Add-Item 'info' 'Sürücüler' ('{0} sürücü 2 yıldan eski. Yaş tek başına hata değildir.' -f $stale.Count) }
     else { Add-Item 'ok' 'Sürücüler' 'İmzasız veya eski sürücü bulunmadı.' }
 
@@ -130,13 +153,20 @@ function Get-PCFixerAssessmentItems {
         $wear = Get-PCFixerProp $cell 'WearPercent'
         $batteryWarn = @(@(Get-PCFixerList $battery 'Findings') | Where-Object { (Get-PCFixerProp $_ 'Severity') -eq 'Warning' })
         if ($null -eq $wear) { Add-Item 'info' 'Pil' 'Pil kapasitesi okunamadı.' }
-        elseif ($batteryWarn.Count -gt 0) { Add-Item 'warn' 'Pil' ('Pil kapasitesi tasarım değerinin %{0} altında. Değişim düşünülebilir.' -f (Format-PCFixerNumber $wear 'N0')) }
+        elseif ($batteryWarn.Count -gt 0) { Add-Item 'warn' 'Pil' ('Tam şarj kapasitesi tasarım değerinin %{0} altında.' -f (Format-PCFixerNumber $wear 'N0')) 'Prizden ayrıldığında kullanım süresi de azaldıysa üreticinin pil tanı aracını çalıştırın.' }
         else { Add-Item 'ok' 'Pil' ('Pil sağlığı %{0}.' -f (Format-PCFixerNumber (Get-PCFixerProp $cell 'HealthPercent') 'N0')) }
     }
 
     $failed = @(@(Get-PCFixerList $Report 'Results') | Where-Object { (Get-PCFixerProp $_ 'Durum') -eq 'Hata' })
-    if ($failed.Count -gt 0) { Add-Item 'crit' 'Bakım adımları' ('{0} adım hata verdi: {1}.' -f $failed.Count, ((@($failed | ForEach-Object { Get-PCFixerProp $_ 'Adım' })) -join ', ')) }
+    if ($failed.Count -gt 0) { Add-Item 'crit' 'Bakım adımları' ('{0} adım hata verdi ({1}).' -f $failed.Count, ((@($failed | ForEach-Object { Get-PCFixerProp $_ 'Adım' })) -join ', ')) 'Bakım adımları tablosunda hata veren satırın Ayrıntı alanını inceleyin.' }
     $items.ToArray()
+}
+
+function Get-PCFixerMaintenancePriorities {
+    param([object[]]$Items)
+
+    $ranked = @($Items | Where-Object Level -eq 'crit') + @($Items | Where-Object Level -eq 'warn')
+    $ranked | Select-Object -First 3
 }
 
 function Get-PCFixerOverallVerdict {
@@ -241,6 +271,7 @@ function New-PCFixerPdfHtml {
     $compat = Get-PCFixerProp $context 'Compatibility'
     $results = @(Get-PCFixerList $Report 'Results')
     $items = @(Get-PCFixerAssessmentItems -Report $Report)
+    $priorities = @(Get-PCFixerMaintenancePriorities -Items $items)
     $verdict = Get-PCFixerOverallVerdict -Items $items
     $e = { param($v) ConvertTo-PCFixerHtmlText $v }
     $html = [Text.StringBuilder]::new()
@@ -312,6 +343,18 @@ tr { break-inside: avoid; } tbody tr:nth-child(even) td { background: var(--soft
     [void]$html.AppendFormat('<div class="card {1}"><div class="n">{0}</div><div class="l">Hatalı adım</div></div>', $errors, $(if ($errors) { 'crit' } else { 'ok' }))
     [void]$html.AppendFormat('<div class="card {1}"><div class="n">{0}</div><div class="l">Uyarı ve kritik bulgu</div></div>', $warnCount, $(if ($warnCount) { 'warn' } else { 'ok' }))
     [void]$html.Append('</div>')
+
+    [void]$html.Append('<section class="keep"><h2>Şimdi ne yapmalıyım?</h2>')
+    if ($priorities.Count) {
+        [void]$html.Append('<ul class="assess">')
+        foreach ($item in $priorities) {
+            [void]$html.AppendFormat('<li><div class="dot"><span class="pill" style="background:{0}">{1}</span></div><div><strong class="area">{2}</strong><div>{3}</div><div><b>Sıradaki adım</b> {4}</div></div></li>',
+                $levelColor[$item.Level], $levelWord[$item.Level], (& $e $item.Area), (& $e $item.Text), (& $e $item.NextStep))
+        }
+        [void]$html.Append('</ul>')
+    }
+    else { [void]$html.Append('<p class="muted">Tamamlanan kontrollerde öncelikli bulgu yok.</p>') }
+    [void]$html.Append('</section>')
 
     [void]$html.Append('<h2>1. Genel değerlendirme</h2><ul class="assess">')
     foreach ($item in ($items | Sort-Object @{ Expression = { @{ crit = 0; warn = 1; info = 2; ok = 3 }[$_.Level] } })) {

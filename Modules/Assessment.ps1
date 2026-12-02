@@ -410,6 +410,30 @@ function Get-PCFixerVolumeEligibility {
     }
 }
 
+function Get-PCFixerFixedDriveSpace {
+    $query = Invoke-PCFixerReadQuery { [IO.DriveInfo]::GetDrives() }
+    $failed = 0
+    $volumes = @(foreach ($drive in $query.Items) {
+        if ($drive.DriveType -ne [IO.DriveType]::Fixed -or $drive.Name -notmatch '^[A-Z]:\\$') { continue }
+        try {
+            $size = $drive.TotalSize
+            if ($size -le 0) { continue }
+            $free = $drive.TotalFreeSpace
+            [pscustomobject]@{
+                DriveLetter = [string]$drive.Name[0]
+                SizeBytes = $size
+                FreeBytes = $free
+                FreePercent = [Math]::Round(100.0 * $free / $size, 1)
+            }
+        }
+        catch { $failed++ }
+    })
+    $availability = if (-not $query.Available -or ($failed -gt 0 -and $volumes.Count -eq 0)) { 'Unavailable' }
+        elseif ($failed -gt 0) { 'Partial' }
+        else { 'Available' }
+    [pscustomobject]@{ Availability = $availability; Volumes = @($volumes | Sort-Object DriveLetter) }
+}
+
 function Get-PCFixerDiskAssessment {
     $volumeQuery = Invoke-PCFixerReadQuery { Get-Volume -ErrorAction Stop }
     $partitionQuery = Invoke-PCFixerReadQuery { Get-Partition -ErrorAction Stop }
