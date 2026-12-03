@@ -35,7 +35,7 @@ function New-PdfFixture {
                 Defender = [pscustomobject]@{ Availability = 'Available'; RunningMode = 'Normal'; AntivirusEnabled = $DefenderOn; RealTimeProtectionEnabled = $DefenderOn; TamperProtectionEnabled = $true; SignaturesOutOfDate = $false; SignatureVersion = '1.0' }
                 Firewall = [pscustomobject]@{ Availability = 'Available'; Profiles = @([pscustomobject]@{ Name = 'Public'; Enabled = $true; DefaultInboundAction = 'Block' }) }
                 WindowsUpdate = [pscustomobject]@{ State = 'NotReported' }
-                Reliability = [pscustomobject]@{ Availability = 'Available'; Signals = @([pscustomobject]@{ Signal = 'DiskIo'; ObservedCount = 0 }, [pscustomobject]@{ Signal = 'FileSystemNtfs'; ObservedCount = 3 }) }
+                Reliability = [pscustomobject]@{ Availability = 'Available'; Signals = @([pscustomobject]@{ Signal = 'DiskIo'; ObservedCount = 0 }, [pscustomobject]@{ Signal = 'FileSystemNtfs'; ObservedCount = 0 }) }
             }
             Storage = [pscustomobject]@{ PhysicalDisks = [pscustomobject]@{ InventoryState = 'Available'; Devices = @([pscustomobject]@{ ReportedHealth = 'Healthy' }) } }
             Performance = [pscustomobject]@{ ObservationSeconds = 4; Samples = @(
@@ -50,6 +50,18 @@ function New-PdfFixture {
 $good = New-PdfFixture
 $verdict = Get-PCFixerOverallVerdict -Items @(Get-PCFixerAssessmentItems -Report $good)
 Assert-PdfTest ($verdict.Level -eq 'ok') 'A healthy system must yield an ok verdict.'
+$diskEvidence = New-PdfFixture
+$diskEvidence.Context.Health.Reliability.Signals[1].ObservedCount = 3
+$diskEvidence.Context.Storage.PhysicalDisks.Devices[0] | Add-Member -NotePropertyName Observations -NotePropertyValue @('UncorrectedErrorsReported')
+$findings = @(Get-PCFixerAssessmentItems $diskEvidence)
+Assert-PdfTest (@($findings | Where-Object { $_.Level -eq 'warn' -and $_.Area -in @('NTFS dosya sistemi','Düzeltilemeyen disk hataları') }).Count -eq 2) 'NTFS and uncorrected errors must warn even with otherwise healthy storage.'
+$gaps = New-PdfFixture
+$gaps.Context.Profile.Memory.AvailablePercent = $null
+$gaps.Context.Profile.Memory.CommittedPercent = 95
+$gaps.Context | Add-Member -NotePropertyName Battery -NotePropertyValue ([pscustomobject]@{ SourceState = 'Unavailable' })
+$gapItems = @(Get-PCFixerAssessmentItems $gaps)
+$gapVerdict = Get-PCFixerOverallVerdict $gapItems
+Assert-PdfTest ($gapVerdict.Level -eq 'warn' -and $gapVerdict.MissingAreas -contains 'Bellek' -and $gapVerdict.MissingAreas -contains 'Pil') 'Unknown RAM or battery data must not erase known high commit pressure.'
 $noDefender = Get-PCFixerOverallVerdict -Items @(Get-PCFixerAssessmentItems -Report (New-PdfFixture -DefenderOn $false))
 Assert-PdfTest ($noDefender.Level -eq 'crit') 'Disabled Defender must be critical.'
 $lowDisk = @(Get-PCFixerAssessmentItems -Report (New-PdfFixture -FreeFraction 0.05) | Where-Object { $_.Area -like 'C:*' })[0]
@@ -149,6 +161,8 @@ try {
     $before = @(Get-ChildItem -LiteralPath $directory).Count
     Save-PCFixerMaintenanceOutputs -Report $good -NoPdf
     Assert-PdfTest (@(Get-ChildItem -LiteralPath $directory).Count -eq $before) '-NoPdf must not write files.'
+    Save-PCFixerMaintenanceOutputs -Report $good -ReportPath (Join-Path $directory 'missing\report.pdf') 6>$null
+    Assert-PdfTest ($good.ReportOutputs[0].Required -and $good.ReportOutputs[0].State -eq 'Failed') 'An explicit PDF failure must remain available after host output is suppressed.'
 }
 finally { Remove-Item -LiteralPath $directory -Recurse -Force -ErrorAction SilentlyContinue }
 

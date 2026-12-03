@@ -39,6 +39,14 @@ function ConvertTo-PCFixerMaintenanceHtml {
     $status = if ($Export.Cancelled) { 'Durduruldu' } elseif ($Export.Failed) { 'Hata var' } else { 'Tamamlandı' }
     $sections = @(
         ConvertTo-PCFixerHtmlTable 'Genel değerlendirme' @([pscustomobject]@{ Durum = $Export.Assessment.Title; Ayrıntı = $Export.Assessment.Text })
+        ConvertTo-PCFixerHtmlTable 'Değerlendirme ayrıntıları' $Export.AssessmentItems
+        ConvertTo-PCFixerHtmlTable 'Disk boş alanı' $Export.Measurements.Volumes
+        if ($Export.Measurements.Memory) { ConvertTo-PCFixerHtmlTable 'Bellek' @($Export.Measurements.Memory) }
+        if ($Export.Measurements.Battery) { ConvertTo-PCFixerHtmlTable 'Pil' $Export.Measurements.Battery.Batteries }
+        if ($Export.ReportOutputs.Count) {
+            $outputRows = @($Export.ReportOutputs | Select-Object Format,State,Detail)
+            ConvertTo-PCFixerHtmlTable 'Rapor dosyaları' $outputRows
+        }
         ConvertTo-PCFixerHtmlTable 'Adım sonuçları' $Export.Results
         if ($Export.NativeChecks.Count) { ConvertTo-PCFixerHtmlTable 'Windows araçları' $Export.NativeChecks }
         ConvertTo-PCFixerHtmlTable 'Güvenlik bulguları' $Export.Findings
@@ -103,8 +111,16 @@ function Get-PCFixerNewReportPath {
     $full = [IO.Path]::GetFullPath($Path)
     $directory = [IO.Path]::GetDirectoryName($full)
     if (-not [IO.Directory]::Exists($directory)) { throw 'Rapor klasörü bulunamadı. Önce klasörü oluşturun.' }
-    if ([IO.File]::Exists($full) -or [IO.Directory]::Exists($full)) { throw 'Rapor dosyası zaten var. Üzerine yazılmaz, yeni bir ad seçin.' }
+    if ([IO.File]::Exists($full) -or [IO.Directory]::Exists($full)) { throw 'Rapor yolu zaten kullanılıyor. Yeni bir ad seçin.' }
     $full
+}
+
+function Resolve-PCFixerMaintenanceReportPath {
+    param([string]$Path)
+
+    if (-not $Path) { return }
+    if ([IO.Path]::GetExtension($Path) -notin @('.pdf', '.html', '.json')) { throw 'Rapor yolu .pdf, .html veya .json ile bitmelidir.' }
+    Get-PCFixerNewReportPath $Path
 }
 
 function Write-PCFixerNewReportFile {
@@ -133,20 +149,56 @@ function Get-PCFixerMaintenanceReportData {
     param([Parameter(Mandatory)]$Report)
     $compatibility = Get-PCFixerCompatibility
     $items = @(Get-PCFixerAssessmentItems -Report $Report)
+    $context = Get-PCFixerProp $Report 'Context'
+    $profile = Get-PCFixerProp $context 'Profile'
+    $memory = Get-PCFixerProp $profile 'Memory'
+    $battery = Get-PCFixerProp $context 'Battery'
+    $outputs = @(Get-PCFixerList $Report 'ReportOutputs' | Select-Object Format,Required,State,Detail)
+    $maintenanceFailed = [bool](Get-PCFixerProp $Report 'Failed')
+    $volumes = @(Get-PCFixerList (Get-PCFixerProp $profile 'Disk') 'Volumes' | ForEach-Object {
+        $size = Get-PCFixerProp $_ 'SizeBytes'
+        $free = Get-PCFixerProp $_ 'FreeBytes'
+        [pscustomobject]@{
+            Drive = Get-PCFixerProp $_ 'DriveLetter'
+            SizeBytes = $size
+            FreeBytes = $free
+            FreePercent = $(if ($size -gt 0 -and $null -ne $free) { [Math]::Round(100.0 * $free / $size, 2) })
+        }
+    })
     $export = [pscustomobject]@{
         GeneratedUtc = [datetime]::UtcNow.ToString('yyyy-MM-dd HH:mm:ss') + ' UTC'
         Windows = ('{0} {1}' -f $compatibility.WindowsFamily, $compatibility.BuildNumber).Trim()
-        Cancelled = [bool]$Report.Cancelled
-        Failed = [bool]$Report.Failed
+        Cancelled = [bool](Get-PCFixerProp $Report 'Cancelled')
+        Failed = $maintenanceFailed -or @($outputs | Where-Object { $_.Required -and $_.State -eq 'Failed' }).Count -gt 0
+        MaintenanceFailed = $maintenanceFailed
         Assessment = Get-PCFixerOverallVerdict -Items $items
-        Results = @($Report.Results)
+        AssessmentItems = $items
+        Measurements = [pscustomobject]@{
+            Volumes = $volumes
+            Memory = $(if ($memory) {
+                [pscustomobject]@{
+                    VisibleBytes = Get-PCFixerProp $memory 'VisibleBytes'
+                    AvailableBytes = Get-PCFixerProp $memory 'AvailableBytes'
+                    AvailablePercent = Get-PCFixerProp $memory 'AvailablePercent'
+                    CommittedPercent = Get-PCFixerProp $memory 'CommittedPercent'
+                }
+            })
+            Battery = $(if ($battery) {
+                [pscustomobject]@{
+                    SourceState = Get-PCFixerProp $battery 'SourceState'
+                    Batteries = @(Get-PCFixerList $battery 'Batteries' | Select-Object ChargePercent,DesignedCapacityMWh,FullChargeCapacityMWh,HealthPercent,WearPercent,CycleCount)
+                }
+            })
+        }
+        ReportOutputs = $outputs
+        Results = @(Get-PCFixerList $Report 'Results')
         NativeChecks = @(Get-PCFixerList $Report 'NativeChecks')
         Trend = @(Get-PCFixerList $Report 'Trend')
-        Findings = @($Report.Findings)
-        DriverFindings = @($Report.DriverFindings)
-        Recommendations = @($Report.Recommendations)
+        Findings = @(Get-PCFixerList $Report 'Findings')
+        DriverFindings = @(Get-PCFixerList $Report 'DriverFindings')
+        Recommendations = @(Get-PCFixerList $Report 'Recommendations')
     }
-    if ($Report.PSObject.Properties['Context'] -and $Report.Context.PSObject.Properties['Gaming'] -and $Report.Context.Gaming) {
+    if ($context -and (Get-PCFixerProp $context 'Gaming')) {
         $export | Add-Member -NotePropertyName GamingMetrics -NotePropertyValue $Report.Context.Gaming.Summary
         $export | Add-Member -NotePropertyName GamingEvents -NotePropertyValue $Report.Context.Gaming.Events
         if ($Report.Context.Gaming.PSObject.Properties['DisplayRefresh']) {

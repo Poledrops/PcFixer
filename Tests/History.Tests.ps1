@@ -107,6 +107,19 @@ try {
     Assert-HistoryTest ($maintenanceReport.HistoryTrend.Days.Count -eq 1) 'Maintenance attaches the latest saved entry to its history chart.'
     $backups = @([IO.Directory]::GetFiles([IO.Path]::GetDirectoryName($path), 'history.json.corrupt.*'))
     Assert-HistoryTest ($backups.Count -eq 1 -and [IO.File]::ReadAllText($backups[0]) -eq '{bozuk') 'A corrupt history file must be preserved when recording resumes.'
+    $validEntry = @(Read-PCFixerHistory -Path $path)[0]
+    $mixedJson = ConvertTo-Json -InputObject @($validEntry,[pscustomobject]@{ Date = '2026-12-01T12:00:00Z' },$null) -Depth 6
+    [IO.File]::WriteAllText($path, $mixedJson)
+    $null = Save-PCFixerHistoryAndCompare -Report (New-Report 33) -Path $path
+    $backups = @([IO.Directory]::GetFiles([IO.Path]::GetDirectoryName($path), 'history.json.corrupt.*'))
+    $matching = @($backups | Where-Object { [IO.File]::ReadAllText($_) -ceq $mixedJson })
+    Assert-HistoryTest (@(Read-PCFixerHistory -Path $path).Count -eq 2 -and $matching.Count -eq 1) 'Wrong schema must back up the whole file and retain every valid entry.'
+    $trailingContent = '[],"Extra":[]'
+    [IO.File]::WriteAllText($path, $trailingContent)
+    $null = Save-PCFixerHistoryAndCompare -Report (New-Report 34) -Path $path
+    $backups = @([IO.Directory]::GetFiles([IO.Path]::GetDirectoryName($path), 'history.json.corrupt.*'))
+    $matching = @($backups | Where-Object { [IO.File]::ReadAllText($_) -ceq $trailingContent })
+    Assert-HistoryTest (@(Read-PCFixerHistory -Path $path).Count -eq 1 -and $matching.Count -eq 1) 'A history file with trailing content must be preserved verbatim before replacement.'
     $maintenanceHtml = Export-PCFixerMaintenanceReport -Report $maintenanceReport -Path (Join-Path $dir 'maintenance.html')
     Assert-HistoryTest (([IO.File]::ReadAllText($maintenanceHtml)).Contains('Son 30 günün bakım trendi')) 'Maintenance HTML includes the chart.'
     Assert-HistoryTest ((New-PCFixerPdfHtml -Report $maintenanceReport).Contains('Son 30 günün bakım trendi')) 'Maintenance PDF markup includes the chart.'

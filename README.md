@@ -2,10 +2,10 @@
 
 <img src="assets/pcfixer-logo.png" alt="PCFixer logosu, turkuaz halka içindeki beyaz kuzgun" width="176" height="176">
 
-Windows 10 ve Windows 11 için Türkçe, güvenlik odaklı bakım ve tanı aracı. Sistem sağlığını ölçer, raporlar ve yalnızca tam geri alınabilen iki değişiklik yapar. Oyun performansını kare süreleri üzerinden karşılaştırır.
+Windows 10 ve Windows 11 için Türkçe bakım ve tanı aracı. Sistem sağlığını ölçer, raporlar ve oyun performansını kare süreleri üzerinden karşılaştırır. CBS sıkıştırması, güç planı ve ekran yenileme hızı için geri alma sunar.
 
 - **Bağımlılık yok.** Windows PowerShell 5.1 ve `pcfixer.cmd` yeterlidir. Kurulum, paket yöneticisi ve arka plan hizmeti gerekmez.
-- **Önce ölç, sonra değiştir.** Tanı işlemleri salt okunurdur. `pcfixer.cmd` yönetici olarak açılır (UAC onayı ister). Yazma işlemleri ayrıca doğrulanmış geri yükleme noktası ve işlem günlüğü ister, yalnızca tam geri alınabilen değişiklikler yapılır.
+- **Önce ölç, sonra değiştir.** Tanı işlemleri salt okunurdur. CBS sıkıştırması ve güç planı değişiklikleri yönetici yetkisi, doğrulanmış geri yükleme noktası ve işlem günlüğü gerektirir. Ekran denemesi ayrı bir koruma işlemi ve kullanıcıya ait geri alma kaydı kullanır.
 - **Her adım raporlanır.** Atlanan adımların nedeni rapora yazılır.
 
 ## İçindekiler
@@ -55,7 +55,7 @@ Başlatıcı `RemoteSigned` politikasını yalnızca kendi PowerShell işleminde
 - **Kendi kendine kapanıyor.** Kapanma saati verilirse olayın 15 dakika öncesi ve sonrası incelenir. Mavi ekran, donanım, depolama ve beklenmedik kapanma kayıtlarına göre bir sonraki adım gösterilir.
 - **Oyun takılıyor.** Açık pencerelerden oyunu seçin veya işlem kimliğini girin. PresentMon kare süreleriyle CPU, oyun GPU’su, RAM ve disk kuyruğu ölçümleri aynı zaman çizelgesine yerleştirilir. Eşiği geçen kareler arasından en uzun 12 kare incelenir. Özet, o karelerle çakışan örnekleri diğer örneklerle karşılaştırır ve tekrar ölçümü önerir.
 
-Disk taraması dosyaları değiştirmeden boyutlarını toplar. İlk üç klasör düzeyi listelenebilir ve üst klasörler alt klasörlerinin boyutlarını içerir. Bağlantılar ile çevrimdışı girişler atlanır. Erişim hataları ve süre veya giriş sınırı kısmi sonuç üretebilir. Klasör büyümesi yalnızca karşılaştırılabilir ölçümlerden hesaplanır. Tarama geçmişi, her sürücü için tek ölçüm olarak `%LOCALAPPDATA%\PCFixer` altında tutulur. Klasör yollarının SHA-256 özetleri geçmiş dosyasına kaydedilir. `-Json` çıktısı, mevcut taramada gösterilen klasör yollarını içerir.
+Disk taraması ana dosya akışları için diskte ayrılan alanı ölçer. Sıkıştırılmış ve seyrek dosyalarda ayrılan alan sorgulanır. Birden çok sabit bağlantısı olan dosyaların alanı klasörlere yüklenmeden toplamda bir kez gösterilir. İlk üç klasör düzeyi listelenebilir ve üst klasörler alt klasörlerinin ölçümünü içerir. Yeniden ayrıştırma noktaları ve çevrimdışı girişler atlanır. Erişim hataları ve süre veya giriş sınırı kısmi sonuç üretebilir. Eski taramalarla sürücünün boş alan farkı karşılaştırılabilir. Klasör büyümesi için sabit bağlantı bilgisi içeren iki tarama gerekir. Bir klasörün veya alt klasörlerinin iki taramadan birinde birden çok sabit bağlantısı olan dosya içermesi, o klasörü büyüme karşılaştırmasının dışında bırakır. Geçmiş her sürücü için tek ölçüm olarak `%LOCALAPPDATA%\PCFixer` altında tutulur. Klasör yollarının SHA-256 özetleri geçmiş dosyasına kaydedilir. `-Json` çıktısı mevcut taramada gösterilen klasör yollarını içerir.
 
 ```cmd
 pcfixer.cmd -Action Troubleshoot -Symptom Startup -EventDays 14
@@ -64,7 +64,7 @@ pcfixer.cmd -Action Troubleshoot -Symptom UnexpectedShutdown -IncidentTime "2026
 pcfixer.cmd -Action Troubleshoot -Symptom GameStutter
 ```
 
-Oyun tanısında standart CMD ile PresentMon konsol uygulamasının yolunu vererek kaydı başlatabilirsiniz. Yönetici menüsünde tanı, ikinci CMD penceresinde çalıştırılacak kayıt komutunu gösterir. İsteğe bağlı `-ReportPath` metriklerle birlikte tüm sayaç zaman çizelgesini JSON olarak kaydeder. Eksik sayaçlar boş değer olarak gösterilir. Aynı ana denk gelen yük olası nedeni incelemek için kullanılır.
+Oyun tanısında standart CMD ile PresentMon konsol uygulamasının yolunu vererek kaydı başlatabilirsiniz. Yönetici menüsünde tanı, ikinci CMD penceresinde çalıştırılacak kayıt komutunu gösterir. İsteğe bağlı `-ReportPath` ölçümleri ve ham Windows sayaçlarının zaman aralıklarını JSON olarak kaydeder. RAM ve disk kuyruğu anlık ölçümlerdir. CPU ve GPU kullanımı ile disk aktarım hızı iki sayaç örneği arasındaki ortalamadır. Zamanı doğrulanamayan veya kare kaydının dışına taşan ölçümler karşılaştırmaya katılmaz.
 
 ```cmd
 pcfixer.cmd -Action Troubleshoot -Symptom GameStutter -ProcessId 1234 -PresentMonPath "C:\Araclar\PresentMon.exe" -DurationSeconds 30 -Path "oyun.csv" -ReportPath "takilma.json"
@@ -89,11 +89,11 @@ Yönetici yükseltmesi atlandığında (`PCFIXER_NO_ELEVATE=1`) standart CMD'de 
 | 7 | Ekran yenileme hızı | Hayır | Mevcut çözünürlükte en yüksek sınanan hız. Menüden başlatılan bakımda uygun birincil ekran için 15 saniyelik deneme. |
 | 8 | Windows bütünlüğü | Evet | DISM ve SFC taraması. |
 | 9 | Bileşen deposu | Evet | DISM bileşen deposu analizi. |
-| 10 | Disk denetimi | Evet | Uygun yerel birimlerde salt okunur CHKDSK. |
+| 10 | Disk denetimi | Evet | Hazır yerel sabit NTFS birimlerinde salt okunur CHKDSK. Otomatik akışta disk sağlığı uyarısı tek başına denetimi engellemez. |
 | 11 | Disk optimizasyon analizi | Evet | Disk denetimini geçen birimlerde Windows analizi. |
 | 12 | Sürücü durumu | Hayır | Ekran, ağ, ses, Bluetooth ve depolama sürücülerinin sürüm, tarih ve imza durumu. |
 | 13 | Pil sağlığı | Hayır | Dizüstünde tasarım kapasitesine göre aşınma ve döngü sayısı. Pil yoksa `Atlandı`. Aşınma %30 ve üzerinde PDF'te uyarıdır. |
-| 14 | Geri alınabilir CBS temizliği | Kısmen | Standart CMD'de önizleme. Yönetici CMD'de kurtarma, bütünlük, bileşen deposu ve sistem diski denetimleri başarılıysa ve yeniden başlatma beklenmiyorsa uygulanır. |
+| 14 | Geri alınabilir CBS temizliği | Kısmen | Standart CMD'de ve `-Manifest` ile güç planı istendiğinde önizleme. Diğer yönetici bakımlarında gerekli denetimler başarılıysa ve yeniden başlatma beklenmiyorsa uygulanır. |
 | 15 | Ölçüme dayalı güç planı denemesi | Evet | `-Manifest` ile ve başarılı ön denetimlerden sonra çalışır. |
 
 Yönetici gerektiren adımlar, yükseltme atlanan standart oturumlarda `Atlandı` olarak raporlanır.
@@ -110,11 +110,11 @@ Bakım bittiğinde PCFixer **PDF raporunu masaüstüne** `PCFixer-Bakim-Raporu-y
 6. Sürücü durumu (pil varsa pil durumu dahil)
 7. Öneriler
 
-Değerlendirme kuralları: Defender veya güvenlik duvarı kapalıysa **kritik**. Boş alan %10 altındaysa kritik, %20 altındaysa **uyarı**. Bellek kullanılabilirliği %10 altında veya commit %85 üstündeyse uyarı. Donanım, disk, güç veya çökme olayı ile imzasız sürücü uyarıdır.
+Defender veya güvenlik duvarının kapalı olması **kritik** olarak değerlendirilir. Boş alan %10 altındaysa kritik, %20 altındaysa **uyarı** verilir. Bellek kullanılabilirliği %10 altında veya commit %85 üstündeyse uyarı verilir. NTFS 55/98 olayları, Windows'un kaydettiği düzeltilemeyen disk okuma veya yazma hataları, seçili donanım, güç ve çökme olayları ile imzasız sürücüler uyarıdır. Okunamayan ölçümler, doğrulanmış uyarılarla birlikte gösterilir.
 
 Okunamayan kaynaklar genel değerlendirmede listelenir. Doğrulanmış uyarı ve kritik bulgular varsa bunlar önceliğini korur. DISM, SFC ve CHKDSK sonuçları PDF, HTML ve JSON raporlarında ayrı satırlarda gösterilir. Sonuçlarda denetimin adı, ilgili birim, araç çıkış kodu, bulgu ve sıradaki adım bulunur. SFC sonuç iletisi İngilizce ve Türkçe için tanınır. Tanınmayan iletiler **Eksik ölçüm** olarak kaydedilir.
 
-PDF, Windows ile gelen Microsoft Edge'in başsız modu ile üretilir, ek yazılım gerekmez. Edge yoksa veya PDF oluşturulamazsa bakım başarısız sayılmaz, bir uyarı yazılır. Mevcut bir dosyanın üzerine **yazılmaz**. Rapor bilgisayar adı, hesap adı veya donanım kimliği içermez. Yükseltmenin atlandığı standart oturumda DISM, SFC ve CHKDSK çalışmadığı için raporda `Atlandı` görünür.
+PDF, Windows ile gelen Microsoft Edge'in başsız modu ile üretilir. Varsayılan masaüstü PDF'i üretilemezse bakım sonucu korunur ve çıktı hatası bildirilir. `-ReportPath` ile istenen rapor üretilemezse komut hata kodu döndürür. Mevcut bir dosyanın üzerine yazılmaz. Yükseltmenin atlandığı standart oturumda DISM, SFC ve CHKDSK raporda `Atlandı` görünür.
 
 ```cmd
 pcfixer.cmd -Action AutoMaintenance                                      & rem PDF masaüstüne
@@ -126,13 +126,13 @@ pcfixer.cmd -Action AutoMaintenance -Json -NoPdf                         & rem J
 
 `-ReportPath` `.pdf`, `.html` (tek dosya, açık/koyu tema) veya `.json` kabul eder. Klasör önceden var olmalıdır. Ayrıntılı menüden başlatılan bakım da aynı parametreleri kullanır.
 
-`-Json` bakım raporunu standart çıktıya yazar ve mevcut CMD yetkileriyle çalışır. Yönetici denetimleri için komutu yönetici CMD'de başlatın. Dosyaya rapor kaydetmek için `-ReportPath` ile birlikte kullanılabilir. Etkileşimli güç planı ve ekran denemelerini ayrı komutla başlatın.
+`-Json` bakım raporunu standart çıktıya yazar ve mevcut CMD yetkileriyle çalışır. Yönetici denetimleri için komutu yönetici CMD'de başlatın. `-ReportPath` yolu bakım başlamadan doğrulanır. JSON ve HTML, değerlendirme maddeleriyle birlikte disk, bellek ve pil ölçümlerini ve rapor dosyalarının sonucunu gösterir. Etkileşimli güç planı ve ekran denemelerini ayrı komutla başlatın.
 
 ### Bakım geçmişi
 
 Tamamlanan her otomatik bakım `%LOCALAPPDATA%\PCFixer\history.json` dosyasına genel durum, eksik ölçüm alanları, uyarı sayıları, birim boş alanı ve bellek bilgisi içeren bir özet ekler. En çok 50 kayıt tutulur. Durdurulan bakımlar geçmişe eklenmez. Önceki bakımla karşılaştırmada önce kritik bulgu sayısı değerlendirilir. Ölçüm kapsamı değişmişse fark tablosu bunu gösterir. Geçmiş yazılamazsa bakım devam eder.
 
-Eşzamanlı bakım çalıştırmaları geçmişi sırayla günceller. Var olan dosya tek adımda değiştirilir. JSON bozuksa özgün dosya aynı klasörde `history.json.corrupt.*` adıyla saklanır ve yeni geçmiş oluşturulur.
+Eşzamanlı bakım çalıştırmaları geçmişi sırayla günceller. Var olan dosya tek adımda değiştirilir. JSON veya kayıt yapısı bozuksa özgün dosya aynı klasörde `history.json.corrupt.*` adıyla saklanır. Okunabilen geçerli kayıtlar yeni geçmişe taşınır.
 
 PDF ve HTML bakım raporlarındaki **Son 30 günün bakım trendi** bölümünde sürücü başına boş alan yüzdesiyle uyarı ve kritik bulgu sayısı aynı tarih ölçeğinde görünür. Grafik, yerel saate göre her günün son bakım kaydını kullanır. Önceki kayıtların grafiğini yeni bir bakım çalıştırmadan HTML olarak dışa aktarabilirsiniz.
 
@@ -145,7 +145,7 @@ pcfixer.cmd -Action History -ReportPath ".\bakim-gecmisi.html"
 
 Bir adım hata verirse sonraki bağımsız adımlar sürer. CHKDSK bulgu bildirirse veya taramayı tamamlayamazsa o birim optimizasyon analizine alınmaz. Sistem biriminin disk denetimi veya Windows bütünlüğü doğrulanamadığında bunlara bağlı yazma işlemleri atlanır. Araç denetimi tamamlayamadığında rapor `Failed` olarak işaretlenir.
 
-Çalışırken **0** güvenli durdurmayı ister. Uzun DISM, SFC ve CHKDSK taramalarında tuşa basıldığında istek ekranda hemen görünür. Etkin Windows komutu veya geri alınabilir işlem tamamlanınca sonraki adımlara geçilmeden çıkılır.
+Menüde çalışırken **0** güvenli durdurmayı ister. İstek ekranda görünür ve etkin adım bitince bakım durur. Windows araçları beklerken geçen süre 30 saniyede bir gösterilir. Bir araç iki saatte sonucu doğrulayamazsa PCFixer başlattığı süreci kapatmayı dener, zaman aşımını raporlar ve sonraki Windows taramalarını ve bu taramalara bağlı değişiklikleri erteler.
 
 [CHKDSK](https://learn.microsoft.com/windows-server/administration/windows-commands/chkdsk) · [SFC](https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/sfc) · [Checkpoint-Computer](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.management/checkpoint-computer?view=powershell-5.1)
 
@@ -217,11 +217,14 @@ pcfixer.cmd -Action Compare -Manifest "ab.json" -Json
 ```cmd
 pcfixer.cmd -Action DisplayRefresh -Json
 pcfixer.cmd -Action DisplayRefresh -ApplyDisplayRefresh
+pcfixer.cmd -Action DisplayRefresh -UndoDisplayRefresh
 ```
 
 İlk komut ekranların etkin yenileme hızını ve aynı çözünürlükte Windows'un sınayabildiği en yüksek hızı gösterir. İkinci komut veya ayrıntılı CMD menüsündeki **29** birincil ekranda uygun modu geçici dener. PCFixer, sürücünün bağlı monitörle uyumlu olarak sunduğu modları kullanır ve masaüstü çözünürlüğüyle etkin sinyal çözünürlüğünü kontrol eder. [Windows ekran modu sorgusu](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaysettingsexw) · [Windows ekran modu doğrulaması](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsexw)
 
 Görüntü düzgünse **K** ile kaydedin. **Esc**, **0**, CMD'nin kapanması veya 15 saniyelik sürenin dolması önceki modu geri yükler. Klonlanan ekranlarda, uzak oturumlarda ve etkin Dinamik Yenileme Hızı (DRR) yapılandırmasında işlem tanıyla sınırlıdır. Değişken Yenileme Hızı (VRR), G-SYNC ve FreeSync tercihleri korunur. Windows'un etkin modda bildirdiği VRR desteğini **Ayarlar → Sistem → Ekran → Gelişmiş ekran** bölümünde görebilirsiniz. [Microsoft ekran yenileme ve VRR rehberi](https://support.microsoft.com/en-gb/windows/hardware/display-graphics/change-the-refresh-rate-on-your-monitor-in-windows)
+
+Kaydedilmiş bir denemeyi aynı Windows hesabında `-UndoDisplayRefresh` komutuyla veya **29** menüsünde **G** ile geri alabilirsiniz. PCFixer ekran bağlantısını, çözünürlüğü ve kayıtlı ayarı doğrular. Ayarlar dışarıdan değişmişse kaydı saklar. Bir geri alma kaydı etkinken sonraki ekran denemesi bekler.
 
 Komutla başlatılan `AutoMaintenance` işlemi ekran tanısını varsayılan olarak önizler. Denemeyi açıkça başlatmak için `-ApplyDisplayRefresh` ekleyin.
 
@@ -341,6 +344,7 @@ CSV başına sınır 32 MiB'dir. PCFixer işlem günlüğüne özgün planı kay
 PCFixer'ın sistem ayarlarına erişen yalnızca **iki yazma yolu** vardır: güç planı seçimi ve onaylanmış CBS günlüğü sıkıştırması. Defender, Güvenlik Duvarı, Windows Update ve kritik hizmetlere yazılmaz. DISM/SFC onarımı, fiziksel disk optimizasyonu ve genel önbellek silme işlem düzeyinde geri alma sağlanamadığı için otomasyonda yoktur. Bütünlük hatası bulunursa [Windows'un resmî onarım akışını](https://learn.microsoft.com/en-us/windows-hardware/manufacture/desktop/repair-a-windows-image?view=windows-11) izleyin.
 
 - **Geri yükleme noktası.** Değişiklikten önce yeni bir nokta oluşturulur ve kimliği doğrulanır. Windows PowerShell 5.1 istemcide günde bir nokta oluşturulabilir. Sistem Koruması kapalıysa ya da nokta doğrulanamıyorsa değişiklik başlamaz.
+- **Güç planı ve CBS önceliği.** Otomatik bakımda `-Manifest` kullanıldığında güç planı denemesi, geri yükleme noktası için öncelik alır. CBS günlüklerinin adayları önizlenir ve sıkıştırma ayrı bakıma kalır.
 - **Güncelleme bekleyen sistem.** Windows Update yeniden başlatma gerektiriyorsa yeni değişiklik ertelenir. Yarım kalan PCFixer işleminin geri alınması bu koşuldan bağımsızdır.
 - **İşlem günlüğü.** Şemaya göre doğrulanan kayıt, `%ProgramData%\PCFixer` altında yalnızca yönetici ve SYSTEM erişimli NTFS depoda tutulur. Değişiklikten önce özgün durum (güç planı kimliği veya sıkıştırma durumu ve dosya kimliği) diske yazılır. Hatalar geri almayı tetikler. Program sonlandırılırsa sonraki yönetici bakımı yarım işlemi kurtarmayı dener. Dışarıdan değiştirilen durumun üstüne yazılması engellenir. [Yeniden ayrıştırma noktaları](https://learn.microsoft.com/en-us/windows/win32/fileio/reparse-points)
 - **Kaldırılan günlükler.** Windows sıkıştırılmış eski bir günlüğü sonradan kaldırırsa geri alma kaydı dosyayı `RetiredStepIndices` alanında işaretler. Dosya yeniden oluşturulmaz, sonraki işlemler engellenmez. Aynı adla duran ama kimliği değişen dosya çakışma sayılır.

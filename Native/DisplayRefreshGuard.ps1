@@ -1,3 +1,5 @@
+param([switch]$Undo)
+
 $ErrorActionPreference = 'Stop'
 if (-not [Console]::IsInputRedirected -or -not [Console]::IsOutputRedirected) { exit 1 }
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'Modules\DisplayRefresh.ps1')
@@ -10,6 +12,8 @@ try {
     catch [Threading.AbandonedMutexException] { $owned = $true }
     if (-not $owned) { [Console]::WriteLine('Busy'); exit 0 }
     Initialize-PCFixerDisplayRefresh
+    if ($Undo) { [Console]::WriteLine([PCFixer.DisplayRefresh]::UndoSaved()); exit 0 }
+    if ([PCFixer.DisplayRefresh]::HasSavedUndo()) { [Console]::WriteLine('UndoPending'); exit 0 }
     $trial = [PCFixer.DisplayRefresh]::PreparePrimary()
     if (-not $trial) { [Console]::WriteLine('Skipped'); exit 0 }
     $screen = $trial.Screen

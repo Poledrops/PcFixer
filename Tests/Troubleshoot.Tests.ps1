@@ -25,9 +25,9 @@ $null = [IO.Directory]::CreateDirectory($downloads)
 $null = [IO.Directory]::CreateDirectory($outside)
 
 try {
-    [IO.File]::WriteAllBytes((Join-Path $tree 'root.bin'), [byte[]]::new(100))
+    [IO.File]::WriteAllBytes((Join-Path $tree 'root.bin'), [byte[]]::new(64KB))
     $file = Join-Path $downloads 'sample.bin'
-    [IO.File]::WriteAllBytes($file, [byte[]]::new(1024))
+    [IO.File]::WriteAllBytes($file, [byte[]]::new(64KB))
     [IO.File]::WriteAllBytes((Join-Path $outside 'external.bin'), [byte[]]::new(4096))
     $expectedExcluded = 1
     try { $null = New-Item -ItemType Junction -Path $junction -Target $outside }
@@ -41,11 +41,50 @@ try {
     $scan = [PCFixer.DiskUsageScan]::Measure($tree, 100, 5000)
     $folders = @(Get-PCFixerDiskUsageIndex -Folders $scan.Folders)
     $root = $folders | Where-Object Depth -eq 0
-    Assert-Troubleshoot ($root.Bytes -eq 1124 -and $root.Complete -and $scan.ExcludedEntries -eq $expectedExcluded) 'Folder totals must exclude junction targets.'
-    Assert-Troubleshoot ($scan.RootFilesBytes -eq 100 -and $folders.Count -eq 3) 'Root files must be counted once and junctions must stay out of the index.'
+    $measuredDownload = $folders | Where-Object Path -eq $downloads
+    Assert-Troubleshoot ($root.Bytes -eq ($scan.RootFilesBytes + $measuredDownload.Bytes) -and $root.Complete -and $scan.ExcludedEntries -eq $expectedExcluded) 'Folder totals must exclude junction targets.'
+    Assert-Troubleshoot ($scan.RootFilesBytes -ge 64KB -and $measuredDownload.Bytes -ge 64KB -and $folders.Count -eq 3) 'Root files must be measured as allocated bytes and junctions must stay outside the index.'
+    $hardLink = Join-Path $tree 'shared.bin'
+    try { $null = New-Item -ItemType HardLink -Path $hardLink -Target $file }
+    catch [ComponentModel.Win32Exception] {
+        if ($_.Exception.NativeErrorCode -ne 5) { throw }
+        Write-Host 'Hard-link check skipped because this session cannot create hard links.'
+    }
+    if ([IO.File]::Exists($hardLink)) {
+        $shared = [PCFixer.DiskUsageScan]::Measure($tree, 100, 5000)
+        Assert-Troubleshoot ($shared.SharedFileCount -eq 1 -and $shared.SharedFileBytes -eq $measuredDownload.Bytes -and
+            $shared.Folders[0].Bytes -eq $shared.RootFilesBytes) 'A shared file must be measured once and kept out of individual folder totals.'
+        $sharedIndex = @(Get-PCFixerDiskUsageIndex -Folders $shared.Folders)
+        Assert-Troubleshoot (@($sharedIndex | Where-Object HasSharedFiles).Count -eq 3) 'Shared files must mark their folders and ancestors.'
+        [IO.File]::Delete($hardLink)
+        $unlinked = [PCFixer.DiskUsageScan]::Measure($tree, 100, 5000)
+        $afterUnlink = @(Get-PCFixerDiskUsageIndex -Folders $unlinked.Folders)
+        $unlinkGrowth = Compare-PCFixerDiskUsage -Previous ([pscustomobject]@{ Folders = $sharedIndex; FolderLimitReached = $false }) -Current $afterUnlink
+        Assert-Troubleshoot ($unlinkGrowth.GrowingFolders.Count -eq 0 -and $unlinkGrowth.SharedFoldersSkipped -eq 2) 'Unlinking a name must not create folder growth.'
+    }
+    $testDrive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($fixture))
+    if ($testDrive.DriveType -eq 'Fixed' -and $testDrive.DriveFormat -eq 'NTFS') {
+        $sparseFolder = Join-Path $fixture 'sparse'
+        $null = [IO.Directory]::CreateDirectory($sparseFolder)
+        $sparseFile = Join-Path $sparseFolder 'sample.bin'
+        [IO.File]::WriteAllBytes($sparseFile, [byte[]]::new(0))
+        $fsutil = Join-Path ([Environment]::SystemDirectory) 'fsutil.exe'
+        $null = & $fsutil sparse setflag $sparseFile
+        Assert-Troubleshoot ($LASTEXITCODE -eq 0) 'The temporary NTFS file must support sparse allocation.'
+        $writer = [IO.File]::OpenWrite($sparseFile)
+        try {
+            $writer.SetLength(16MB)
+            $writer.Position = 8MB
+            $writer.WriteByte(42)
+            $writer.Flush($true)
+        }
+        finally { $writer.Dispose() }
+        $sparse = [PCFixer.DiskUsageScan]::Measure($sparseFolder,100,5000)
+        Assert-Troubleshoot ($sparse.Folders[0].Complete -and $sparse.RootFilesBytes -gt 0 -and $sparse.RootFilesBytes -lt 16MB) 'Sparse files must contribute their allocated size instead of their logical length.'
+    }
     $snapshot = [pscustomobject]@{
-        Version = 1; VolumeId = 'fixture-volume'; CapturedUtc = [datetimeoffset]::UtcNow.AddSeconds(-1).ToString('o')
-        FreeBytes = 10000L; FolderLimitReached = $false; Folders = @($folders | Select-Object Key,Bytes,Complete)
+        Version = 3; VolumeId = 'fixture-volume'; CapturedUtc = [datetimeoffset]::UtcNow.AddSeconds(-1).ToString('o')
+        FreeBytes = 10000L; FolderLimitReached = $false; Folders = @($folders | Select-Object Key,Bytes,Complete,HasSharedFiles)
     }
     Save-PCFixerDiskUsageSnapshot -Path $snapshotPath -Snapshot $snapshot
     $previous = Read-PCFixerDiskUsageSnapshot -Path $snapshotPath -VolumeId 'fixture-volume'
@@ -53,15 +92,37 @@ try {
     Assert-Troubleshoot (-not [IO.File]::ReadAllText($snapshotPath).Contains('Downloads')) 'The stored snapshot must omit raw folder paths.'
     Assert-Troubleshoot ($null -eq (Read-PCFixerDiskUsageSnapshot -Path $snapshotPath -VolumeId 'another-volume')) 'Reused drive letters must not compare different volumes.'
 
-    [IO.File]::WriteAllBytes($file, [byte[]]::new(2048))
+    [IO.File]::WriteAllBytes($file, [byte[]]::new(4MB))
     $null = [IO.Directory]::CreateDirectory($newFolder)
-    [IO.File]::WriteAllBytes((Join-Path $newFolder 'new.bin'), [byte[]]::new(256))
+    [IO.File]::WriteAllBytes((Join-Path $newFolder 'new.bin'), [byte[]]::new(64KB))
     $scan = [PCFixer.DiskUsageScan]::Measure($tree, 100, 5000)
     $current = @(Get-PCFixerDiskUsageIndex -Folders $scan.Folders)
     $comparison = Compare-PCFixerDiskUsage -Previous $previous -Current $current
     $grew = $comparison.GrowingFolders | Where-Object Path -eq $downloads
     $created = $comparison.GrowingFolders | Where-Object Path -eq $newFolder
-    Assert-Troubleshoot ($grew.ChangeBytes -eq 1024 -and $created.ChangeBytes -eq 256) 'Existing and newly created folders must report their measured growth.'
+    Assert-Troubleshoot ($grew.ChangeBytes -eq ($grew.Bytes - $measuredDownload.Bytes) -and $grew.ChangeBytes -gt 0 -and
+        $created.ChangeBytes -eq $created.Bytes -and $created.Bytes -ge 64KB) 'Existing and newly created folders must report their measured growth.'
+
+    # Exercise the same comparison even on hosts where creating an NTFS hard link is denied.
+    $synthetic = $previous.PSObject.Copy()
+    $synthetic.Folders = @(foreach ($entry in $previous.Folders) {
+        $copy = $entry.PSObject.Copy()
+        if ($copy.Key -eq $measuredDownload.Key) {
+            $copy.HasSharedFiles = $true
+            $copy.Bytes = 0L
+        }
+        $copy
+    })
+    $transition = Compare-PCFixerDiskUsage -Previous $synthetic -Current $current
+    Assert-Troubleshoot ($transition.SharedFoldersSkipped -eq 1 -and
+        @($transition.GrowingFolders | Where-Object Path -eq $downloads).Count -eq 0 -and
+        @($transition.GrowingFolders | Where-Object Path -eq $newFolder).Count -eq 1) 'Shared allocation changes must not hide unrelated growth.'
+    $currentDownload = $current | Where-Object Path -eq $downloads
+    $currentDownload.HasSharedFiles = $true
+    $transition = Compare-PCFixerDiskUsage -Previous $previous -Current $current
+    Assert-Troubleshoot ($transition.SharedFoldersSkipped -eq 1 -and
+        @($transition.GrowingFolders | Where-Object Path -eq $downloads).Count -eq 0) 'A folder becoming shared must also be excluded.'
+    $currentDownload.HasSharedFiles = $false
 
     $previous.Folders | Where-Object Key -eq ($folders | Where-Object Depth -eq 1).Key | ForEach-Object { $_.Complete = $false }
     $comparison = Compare-PCFixerDiskUsage -Previous $previous -Current $current
@@ -73,6 +134,17 @@ try {
     Save-PCFixerDiskUsageSnapshot -Path $snapshotPath -Snapshot $snapshot
     $replaced = Read-PCFixerDiskUsageSnapshot -Path $snapshotPath -VolumeId 'fixture-volume'
     Assert-Troubleshoot ($replaced.FreeBytes -eq 8000) 'The next scan must atomically replace the snapshot.'
+    $legacy = $snapshot.PSObject.Copy()
+    $legacy.Folders = @($folders | Select-Object Key,Bytes,Complete)
+    foreach ($version in 1, 2) {
+        $legacy.Version = $version
+        Save-PCFixerDiskUsageSnapshot -Path $snapshotPath -Snapshot $legacy
+        $oldSnapshot = Read-PCFixerDiskUsageSnapshot -Path $snapshotPath -VolumeId 'fixture-volume'
+        Assert-Troubleshoot ($oldSnapshot.FreeBytes -eq 8000 -and $oldSnapshot.Version -eq $version) 'Legacy snapshots must preserve volume free-space comparisons.'
+    }
+    $legacy.Version = 3
+    Save-PCFixerDiskUsageSnapshot -Path $snapshotPath -Snapshot $legacy
+    Assert-Troubleshoot ($null -eq (Read-PCFixerDiskUsageSnapshot -Path $snapshotPath -VolumeId 'fixture-volume')) 'The current snapshot must include the hard-link flag for each folder.'
     [IO.File]::WriteAllText($snapshotPath, '{broken')
     Assert-Troubleshoot ($null -eq (Read-PCFixerDiskUsageSnapshot -Path $snapshotPath -VolumeId 'fixture-volume')) 'Malformed snapshots must be ignored.'
 

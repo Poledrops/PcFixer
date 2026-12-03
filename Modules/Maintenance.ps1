@@ -153,7 +153,9 @@ function Invoke-PCFixerSystemCheck {
         $stage = $stages[$index]
         if ($QuietProgress) { Write-Host $stage.Name -ForegroundColor Cyan }
         else { Write-PCFixerProgress -Percent ([int](100 * $index / $stages.Count)) -Stage $stage.Name }
-        Invoke-PCFixerNative -Tool $stage.Tool -Arguments $stage.Flags -Stage $stage.Name -OnPoll $StopRequested
+        $result = Invoke-PCFixerNative -Tool $stage.Tool -Arguments $stage.Flags -Stage $stage.Name -OnPoll $StopRequested
+        $result
+        if ($result.State -eq 'TimedOut') { return }
     }
     if (-not $QuietProgress) {
         Write-PCFixerProgress -Percent 100 -Stage 'Tarama adımları tamamlandı. Sonuçlar komut çıktısında.'
@@ -227,7 +229,8 @@ function Get-PCFixerNativeCheckResult {
 }
 
 function Invoke-PCFixerNative {
-    param([string]$Tool, [string]$Arguments, [string]$Stage, [scriptblock]$OnPoll)
+    param([string]$Tool, [string]$Arguments, [string]$Stage, [scriptblock]$OnPoll,
+        [ValidateRange(100,7200000)][int]$TimeoutMilliseconds = 7200000)
     $path = Join-Path ([Environment]::SystemDirectory) $Tool
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $path
@@ -240,15 +243,25 @@ function Invoke-PCFixerNative {
     $process = $null
     $exitCode = $null
     $recent = [Collections.Generic.Queue[string]]::new()
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $nextProgress = 30
+    $wait = {
+        if ($OnPoll -and (& $OnPoll)) { $OnPoll = $null }
+        if ($timer.Elapsed.TotalSeconds -ge $nextProgress) {
+            Write-Host ('{0} | Windows aracı bekleniyor | {1:N0} saniye' -f $Stage,$timer.Elapsed.TotalSeconds) -ForegroundColor Cyan
+        }
+    }
+    $timedOut = $false
     try {
         $process = [Diagnostics.Process]::Start($info)
         $process.StandardInput.Close()
         $readers = @($process.StandardOutput, $process.StandardError)
         $pending = @($readers[0].ReadLineAsync(), $readers[1].ReadLineAsync())
-        while ($pending[0] -or $pending[1]) {
-            if ($OnPoll -and (& $OnPoll)) { $OnPoll = $null }
+        while (($pending[0] -or $pending[1]) -and $timer.ElapsedMilliseconds -lt $TimeoutMilliseconds) {
+            . $wait
+            if ($timer.Elapsed.TotalSeconds -ge $nextProgress) { $nextProgress += 30 }
             $active = [Threading.Tasks.Task[]]@($pending | Where-Object { $null -ne $_ })
-            $ready = [Threading.Tasks.Task]::WaitAny($active, $(if ($OnPoll) { 100 } else { -1 }))
+            $ready = [Threading.Tasks.Task]::WaitAny($active, 100)
             if ($ready -lt 0) { continue }
             $index = [Array]::IndexOf($pending, $active[$ready])
             $line = $pending[$index].GetAwaiter().GetResult()
@@ -262,16 +275,33 @@ function Invoke-PCFixerNative {
                 $recent.Enqueue($line)
             }
         }
-        while ($OnPoll -and -not $process.WaitForExit(100)) {
-            if (& $OnPoll) { $OnPoll = $null }
+        while ($timer.ElapsedMilliseconds -lt $TimeoutMilliseconds -and -not $process.WaitForExit(100)) {
+            . $wait
+            if ($timer.Elapsed.TotalSeconds -ge $nextProgress) { $nextProgress += 30 }
         }
-        $process.WaitForExit()
-        $exitCode = $process.ExitCode
+        $timedOut = $null -ne $pending[0] -or $null -ne $pending[1] -or -not $process.HasExited
+        if ($timedOut) {
+            try {
+                if (-not $process.HasExited) {
+                    $process.Kill()
+                    $null = $process.WaitForExit(5000)
+                }
+            }
+            catch { Write-Host ('Windows aracı kapatılamadı: {0}' -f $_.Exception.Message) -ForegroundColor Yellow }
+        }
+        else { $exitCode = $process.ExitCode }
     }
     catch { Write-Host $_.Exception.Message -ForegroundColor Yellow }
     finally { if ($process) { $process.Dispose() } }
 
     $result = Get-PCFixerNativeCheckResult -Tool $Tool -Arguments $Arguments -Stage $Stage -ExitCode $exitCode -Output ($recent -join "`n")
+    if ($timedOut) {
+        $result.State = 'TimedOut'
+        $result.Status = 'Zaman aşımı'
+        $result.Detail = 'Windows aracı zaman sınırı içinde doğrulanmış bir sonuç vermedi.'
+        $result.NextStep = 'Windows aracının sonlandığını doğrulayıp denetimi ayrı bir oturumda yeniden çalıştırın.'
+    }
+    $result | Add-Member -NotePropertyName ElapsedSeconds -NotePropertyValue ([Math]::Round($timer.Elapsed.TotalSeconds, 2))
     Write-Host ('{0} | kod {1} | {2}' -f $Stage, $exitCode, $result.Detail)
     $result
 }

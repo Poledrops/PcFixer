@@ -25,6 +25,7 @@ function Get-PCFixerSystemPerformance {
         [ValidateRange(5,300)][int]$DurationSeconds,
         [int]$TargetProcessId,
         [switch]$Gaming,
+        [switch]$StutterCounters,
         [scriptblock]$StopRequested,
         [scriptblock]$Progress
     )
@@ -35,6 +36,7 @@ function Get-PCFixerSystemPerformance {
     $diskClass = 'Win32_PerfFormattedData_PerfDisk_PhysicalDisk'
     $gpuClass = 'Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine'
     $timer = [Diagnostics.Stopwatch]::StartNew()
+    $previousRaw = @{}
 
     $startUtc = [datetime]::UtcNow
     $captured = @(for ($index = 0; $index -lt $(if ($DurationSeconds) { 300 } else { $Samples }); $index++) {
@@ -80,6 +82,7 @@ function Get-PCFixerSystemPerformance {
         }
         if ($Gaming) {
             $sample.Gaming = Get-PCFixerGamingCounterSample -Unavailable $unavailable -TargetProcessId $TargetProcessId
+            if ($StutterCounters) { $sample.StutterCounters = Get-PCFixerStutterCounters -TargetProcessId $TargetProcessId -Previous $previousRaw -Unavailable $unavailable }
             if ($TargetProcessId -and $index % 5 -eq 0) { $sample.NvidiaThermal = @(Get-PCFixerNvidiaThermal) }
             $sample.StartQpc = $sampleStartQpc
             $sample.EndQpc = [Diagnostics.Stopwatch]::GetTimestamp()
@@ -201,7 +204,8 @@ function Get-PCFixerFrameCsvCore {
         [string]$Application,
         [int]$ProcessId,
         [string]$SwapChain,
-        [switch]$ListTargets
+        [switch]$ListTargets,
+        [switch]$IncludeFrameClock
     )
 
     if ($SwapChain) { $SwapChain = ConvertTo-PCFixerSwapChain $SwapChain }
@@ -284,6 +288,7 @@ function Get-PCFixerFrameCsvCore {
 
         $targets = [System.Collections.Generic.Dictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
         $intervals = [System.Collections.Generic.List[double]]::new()
+        $frameClock = if ($IncludeFrameClock -and $isQpc) { ,([Collections.Generic.List[long]]::new()) }
         $intervalChanges = [System.Collections.Generic.List[double]]::new()
         $dropFlags = 0
         $dropped = 0
@@ -407,6 +412,7 @@ function Get-PCFixerFrameCsvCore {
             if ($ms -ge 50) { $over50Ms++ }
             if ($ms -ge 100) { $over100Ms++ }
             $intervals.Add($ms)
+            if ($null -ne $frameClock) { $frameClock.Add([long]$timestamp) }
         }
 
         if ($ListTargets) { return ($targets.Values | Sort-Object Application, ProcessId, SwapChain) }
@@ -440,7 +446,7 @@ function Get-PCFixerFrameCsvCore {
         $relativeHitches = 0
         for ($index = $count - 1; $index -ge 0 -and $values[$index] -ge $relativeThresholdMs; $index--) { $relativeHitches++ }
 
-        [pscustomobject]@{
+        $result = [pscustomobject]@{
             Application = $selection.Application
             ProcessId = $selection.ProcessId
             SwapChain = $selection.SwapChain
@@ -479,6 +485,13 @@ function Get-PCFixerFrameCsvCore {
             FileSha256 = $fileHash
             IntervalSha256 = $sequenceHash
         }
+        if ($null -ne $frameClock) {
+            $result | Add-Member -NotePropertyName FrameClock -NotePropertyValue $frameClock.ToArray()
+            $hitchMask = [bool[]]::new($intervals.Count)
+            for ($index = 0; $index -lt $intervals.Count; $index++) { $hitchMask[$index] = $intervals[$index] -ge $relativeThresholdMs }
+            $result | Add-Member -NotePropertyName HitchMask -NotePropertyValue $hitchMask
+        }
+        $result
     } finally {
         if ($parser) { $parser.Dispose() }
         if ($sha256) { $sha256.Dispose() }
@@ -503,7 +516,8 @@ function Measure-PCFixerFrameCsv {
         [ValidateSet('Presented', 'Displayed', 'CpuFrame')][string]$Metric = 'Presented',
         [string]$Application,
         [ValidateRange(1, [int]::MaxValue)][int]$ProcessId,
-        [string]$SwapChain
+        [string]$SwapChain,
+        [switch]$IncludeFrameClock
     )
     Get-PCFixerFrameCsvCore @PSBoundParameters
 }
