@@ -36,6 +36,11 @@ try {
     Assert-PCFixerIntegration ($missing -eq $beforePath) 'A validated future capture path should be permitted before creation.'
     $help = & $launcher -Action Help
     Assert-PCFixerIntegration ($LASTEXITCODE -eq 0 -and ($help -join ' ') -match 'PCFixer') 'CMD launcher Help failed.'
+    $rejectedPdf = & $launcher -Action AutoMaintenance -ReportPath (Join-Path $directory 'missing\report.pdf') -Json
+    $reportExit = $LASTEXITCODE
+    $rejectedReport = ($rejectedPdf -join [Environment]::NewLine) | ConvertFrom-Json
+    Assert-PCFixerIntegration ($reportExit -eq 1 -and $rejectedReport.Failed -and -not $rejectedReport.MaintenanceFailed -and $rejectedReport.Results.Count -eq 0 -and
+        $rejectedReport.ReportOutputs[0].State -eq 'Failed') 'The CMD entry point must refuse an invalid explicit PDF destination before doing maintenance.'
     $groups = @(Get-PCFixerMenuGroups)
     $keys = @(foreach ($group in $groups) { $group.Items.Keys })
     $expectedKeys = @(1..29 | ForEach-Object { [string]$_ })
@@ -116,6 +121,8 @@ try {
 
     $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($binaryPath))
     if ($drive.DriveType -eq 'Fixed' -and $drive.DriveFormat -eq 'NTFS') {
+        Add-Type -Path (Join-Path $project 'Native\DiskUsage.cs') -ErrorAction Stop
+        $beforeCompression = [PCFixer.DiskUsageScan]::Measure($directory,100,5000)
         $open = $type.GetMethod('Open', [Reflection.BindingFlags]'NonPublic,Static')
         $writeCompression = $type.GetMethod('WriteCompression', [Reflection.BindingFlags]'NonPublic,Static')
         $defaultStream = $type.GetMethod('AssertOnlyDefaultStream', [Reflection.BindingFlags]'NonPublic,Static')
@@ -131,6 +138,9 @@ try {
         }
         finally { $handle.Dispose() }
         Assert-PCFixerIntegration ([bool]([IO.File]::GetAttributes($binaryPath) -band [IO.FileAttributes]::Compressed)) 'NTFS did not report compression.'
+        $afterCompression = [PCFixer.DiskUsageScan]::Measure($directory,100,5000)
+        Assert-PCFixerIntegration ($beforeCompression.Folders[0].Complete -and $afterCompression.Folders[0].Complete -and
+            $beforeCompression.RootFilesBytes - $afterCompression.RootFilesBytes -eq $original.Allocation - $compressed.Allocation) 'Disk-space diagnosis must observe actual NTFS allocation saved by compression.'
         $handle = $open.Invoke($null, [object[]]@([string]$binaryPath, [uint32]3221225472, [uint32]0, [uint32]2097152))
         try { $null = $writeCompression.Invoke($null, [object[]]@($handle.PSObject.BaseObject, [uint16]0)) }
         finally { $handle.Dispose() }
@@ -149,12 +159,15 @@ try {
         }
     Assert-PCFixerIntegration ($scan.ExitCode -eq 0 -and $pollTimes.Count -eq 2 -and
         ($scanTimer.ElapsedMilliseconds - $pollTimes[1]) -ge 500) 'A silent scan must acknowledge a stop request while the child continues to its normal exit.'
+    $expired = Invoke-PCFixerNative -Tool 'WindowsPowerShell\v1.0\powershell.exe' `
+        -Arguments '-NoProfile -NonInteractive -Command "Start-Sleep -Seconds 20"' -Stage 'Timeout fixture' -TimeoutMilliseconds 600
+    Assert-PCFixerIntegration ($expired.State -eq 'TimedOut' -and $null -eq $expired.ExitCode -and $expired.ElapsedSeconds -lt 8) 'A silent hung child must report a bounded timeout rather than a clean check.'
 
     function Get-PCFixerCompatibility { [pscustomobject]@{ IsSupported = $true; IsAdministrator = $true } }
     function Write-PCFixerProgress { param($Percent, $Stage) }
     function Invoke-PCFixerNative {
         param($Tool, $Arguments, $Stage)
-        [pscustomobject]@{ Tool = $Tool; Arguments = $Arguments }
+        [pscustomobject]@{ Tool = $Tool; Arguments = $Arguments; State = 'Clear' }
     }
     $integrity = @(Invoke-PCFixerSystemCheck -Check Integrity)
     $toolsAndFlags = ($integrity | ForEach-Object { '{0} {1}' -f $_.Tool, $_.Arguments }) -join '|'

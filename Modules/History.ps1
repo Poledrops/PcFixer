@@ -35,7 +35,7 @@ function New-PCFixerHistorySnapshot {
 }
 
 function Read-PCFixerHistory {
-    param([string]$Path = (Get-PCFixerHistoryPath), [switch]$Strict)
+    param([string]$Path = (Get-PCFixerHistoryPath), [switch]$Strict, [ref]$Invalid)
     if (-not [IO.File]::Exists($Path)) { return @() }
     $stream = $reader = $null
     try {
@@ -44,12 +44,37 @@ function Read-PCFixerHistory {
         $json = $reader.ReadToEnd()
         try { $data = ConvertFrom-Json -InputObject $json -ErrorAction Stop }
         catch { throw [IO.InvalidDataException]::new('Mevcut bakım geçmişi okunamadı.', $_.Exception) }
-        if ($Strict -and ($null -eq $data -and $json -notmatch '\A\s*\[\s*\]\s*\z')) {
-            throw [IO.InvalidDataException]::new('Mevcut bakım geçmişi okunamadı.')
+        if ($data -isnot [array]) { throw [IO.InvalidDataException]::new('Bakım geçmişi kayıt dizisi içermiyor.') }
+        foreach ($entry in $data) {
+            $timestamp = [datetimeoffset]::MinValue
+            $date = Get-PCFixerProp $entry 'Date'
+            $warnings = Get-PCFixerProp $entry 'Warnings'
+            $criticals = Get-PCFixerProp $entry 'Criticals'
+            if ($entry -isnot [pscustomobject] -or ($date -isnot [datetime] -and
+                -not [datetimeoffset]::TryParse([string]$date, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$timestamp)) -or
+                (Get-PCFixerProp $entry 'Verdict') -notin @('ok','warn','crit','incomplete') -or
+                ($warnings -isnot [int] -and $warnings -isnot [long]) -or $warnings -lt 0 -or
+                ($criticals -isnot [int] -and $criticals -isnot [long]) -or $criticals -lt 0 -or
+                -not $entry.PSObject.Properties['Volumes'] -or $entry.Volumes -isnot [array]) {
+                if ($null -ne $Invalid) { $Invalid.Value = $true }
+                continue
+            }
+            $invalidVolume = @($entry.Volumes | Where-Object {
+                $percent = Get-PCFixerProp $_ 'FreePercent'
+                (Get-PCFixerProp $_ 'Drive') -notmatch '\A[A-Z]\z' -or $percent -isnot [ValueType] -or
+                    $percent -is [bool] -or -not ($percent -ge 0 -and $percent -le 100)
+            })
+            if ($invalidVolume.Count) {
+                if ($null -ne $Invalid) { $Invalid.Value = $true }
+                continue
+            }
+            $entry
         }
-        @($data | Where-Object { $null -ne $_ -and $_.Date })
     }
-    catch { if ($Strict) { throw }; @() }
+    catch {
+        if ($_.Exception -is [IO.InvalidDataException] -and $null -ne $Invalid) { $Invalid.Value = $true }
+        elseif ($Strict) { throw }
+    }
     finally {
         if ($reader) { $reader.Dispose() }
         if ($stream) { $stream.Dispose() }
@@ -118,9 +143,9 @@ function Add-PCFixerHistoryEntry {
     $temp = $null
     try {
         $backup = [NullString]::Value
-        try { $existing = @(Read-PCFixerHistory -Path $Path -Strict) }
-        catch [IO.InvalidDataException] {
-            $existing = @()
+        $invalid = $false
+        $existing = @(Read-PCFixerHistory -Path $Path -Strict -Invalid ([ref]$invalid))
+        if ($invalid) {
             $backup = $Path + '.corrupt.' + [guid]::NewGuid().ToString('N')
         }
         $entries = @($existing + $Snapshot | Select-Object -Last $script:PCFixerHistoryLimit)

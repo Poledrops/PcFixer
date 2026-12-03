@@ -18,6 +18,9 @@ $script:diskExitCode = 0
 $script:sfcOutput = 'Windows Resource Protection did not find any integrity violations.'
 $script:displayState = 'AtHighestTestedRate'
 $script:cancelDisplay = $false
+$script:warningDisk = $false
+$script:timeoutIntegrity = $false
+$script:lateTimeout = ''
 $script:events = [Collections.Generic.List[string]]::new()
 
 function Write-PCFixerProgress { param($Percent, $Stage) }
@@ -29,8 +32,12 @@ function Get-PCFixerProfile {
     $script:events.Add('Profile')
     [pscustomobject]@{
         Disk = [pscustomobject]@{ Volumes = @(
-            [pscustomobject]@{ DriveLetter = 'C'; CanAnalyze = $true }
-            [pscustomobject]@{ DriveLetter = 'X'; CanAnalyze = $false }
+            [pscustomobject]@{ DriveLetter = 'C'; CanAnalyze = (-not $script:warningDisk); DriveType='Fixed'; FileSystem='NTFS'; Reason = 'Warning disk' }
+            if ($script:lateTimeout -eq 'Disk:D') {
+                [pscustomobject]@{ DriveLetter = 'D'; CanAnalyze = $true; DriveType = 'Fixed'; FileSystem = 'NTFS' }
+                [pscustomobject]@{ DriveLetter = 'E'; CanAnalyze = $true; DriveType = 'Fixed'; FileSystem = 'NTFS' }
+            }
+            [pscustomobject]@{ DriveLetter = 'X'; CanAnalyze = $false; DriveType='Removable'; FileSystem='NTFS'; Reason = 'Removable disk' }
         ) }
         Recommendations = @()
     }
@@ -77,10 +84,16 @@ function Invoke-PCFixerDisplayRefresh {
 }
 function Invoke-PCFixerSystemCheck {
     param([string]$Check, [string]$DriveLetter, [scriptblock]$StopRequested, [switch]$QuietProgress)
-    $script:events.Add(('{0}:{1}' -f $Check, $DriveLetter))
+    $stage = '{0}:{1}' -f $Check, $DriveLetter
+    $script:events.Add($stage)
+    if ($stage -eq $script:lateTimeout) {
+        [pscustomobject]@{ State = 'TimedOut'; Volume = ($DriveLetter + ':') }
+        return
+    }
     if ($Check -eq 'Integrity' -and $script:cancelDuringIntegrity) { $null = & $StopRequested; return }
     switch ($Check) {
         'Integrity' {
+            if ($script:timeoutIntegrity) { [pscustomobject]@{ Tool = 'dism.exe'; State = 'TimedOut' }; return }
             Get-PCFixerNativeCheckResult dism.exe '/ScanHealth' 'DISM' 0 'No component store corruption detected.'
             Get-PCFixerNativeCheckResult sfc.exe '/verifyonly' 'SFC' 0 $script:sfcOutput
         }
@@ -115,7 +128,32 @@ $script:events.Clear()
 $admin = Invoke-PCFixerAutomaticMaintenance
 $expectedOrder = 'Profile,Health,Recover,Integrity:,ComponentStore:,Disk:C,DiskOptimization:C,Preview,Preflight,Apply'
 Assert-MaintenanceTest (-not $admin.Failed -and (($script:events -join ',') -ceq $expectedOrder)) 'Administrator flow must check first, then apply once and avoid ineligible drives.'
-Assert-MaintenanceTest ($admin.NativeChecks.Count -eq 5 -and $admin.NativeChecks[3].Volume -eq 'C:' -and $admin.NativeChecks[3].State -eq 'Clear') 'Maintenance must retain every native result with the correct scope.'
+Assert-MaintenanceTest ($admin.NativeChecks.Count -eq 6 -and @($admin.NativeChecks | Where-Object { $_.Tool -eq 'chkdsk.exe' -and $_.Volume -eq 'C:' -and $_.State -eq 'Clear' }).Count -eq 1) 'Maintenance must retain every native result with the correct scope.'
+$script:warningDisk = $true
+$script:events.Clear()
+$diagnosed = Invoke-PCFixerAutomaticMaintenance
+Assert-MaintenanceTest ($script:events -contains 'Disk:C' -and $script:events -notcontains 'DiskOptimization:C' -and $script:events -notcontains 'Apply') 'Fixed NTFS volumes with warnings must get a read-only CHKDSK while optimization and protected writes remain blocked.'
+$script:warningDisk = $false
+$script:timeoutIntegrity = $true
+$script:events.Clear()
+$expired = Invoke-PCFixerAutomaticMaintenance
+Assert-MaintenanceTest ($expired.Failed -and $script:events -notcontains 'ComponentStore:' -and $script:events -notcontains 'Disk:C' -and $script:events -notcontains 'Apply') 'A timed-out native check must prevent further native scans and protected writes.'
+$script:timeoutIntegrity = $false
+function Invoke-PCFixerPowerTrial { param($Manifest, $OnStop) $script:events.Add('PowerTrial'); [pscustomobject]@{ Id='fixture-power' } }
+$script:events.Clear()
+$power = Invoke-PCFixerAutomaticMaintenance -PowerTrialManifest 'fixture.json'
+Assert-MaintenanceTest (-not $power.Failed -and $script:events -contains 'PowerTrial' -and $script:events -notcontains 'Apply') 'Explicit power trial must get priority over CBS compression for the restore point.'
+foreach ($timeout in @('Disk:D', 'DiskOptimization:C')) {
+    $script:lateTimeout = $timeout
+    foreach ($manifest in @('', 'fixture.json')) {
+        $script:events.Clear()
+        $expired = Invoke-PCFixerAutomaticMaintenance -PowerTrialManifest $manifest
+        Assert-MaintenanceTest ($expired.Failed -and $script:events -contains 'Disk:C' -and $script:events -contains $timeout -and
+            $script:events -notcontains 'Disk:E' -and $script:events -notcontains 'Preview' -and
+            $script:events -notcontains 'Apply' -and $script:events -notcontains 'PowerTrial') 'A timeout after the system disk passed must block subsequent scans and both maintenance write paths.'
+    }
+}
+$script:lateTimeout = ''
 $repairable = Get-PCFixerNativeCheckResult dism.exe '/CheckHealth' 'DISM' 0 'The component store is repairable.'
 Assert-MaintenanceTest ($repairable.State -eq 'Finding' -and $repairable.NextStep) 'DISM may report corruption with a zero exit code.'
 $turkish = Get-PCFixerNativeCheckResult sfc.exe '/verifyonly' 'SFC' 0 'Windows Kaynak Koruması herhangi bir bütünlük ihlali bulmadı.'

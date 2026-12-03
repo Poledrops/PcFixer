@@ -54,16 +54,14 @@ function Write-PCFixerGameStutterReport {
     if ($stutter.LongFrames.Count) {
         $relations = @{ OverlapsFrame = 'Çakışıyor'; PrecedesFrame = 'Öncesinde'; NoNearbySample = 'Yakın örnek yok' }
         $stutter.LongFrames | ForEach-Object {
-            $sample = if ($null -ne $_.SampleEndSeconds) { $stutter.Timeline | Where-Object EndSeconds -eq $_.SampleEndSeconds | Select-Object -First 1 }
             [pscustomobject]@{
-                Saniye = $_.OffsetSeconds; 'Kare ms' = $_.FrameTimeMs; 'Sayaç örneği' = $relations[$_.SampleRelation]
-                'CPU %' = $(if ($sample) { $sample.CpuPeakPercent }); 'GPU %' = $(if ($sample) { $sample.GameGpuPercent })
-                'Boş RAM MiB' = $(if ($sample) { $sample.AvailableRamMiB }); 'Disk kuyruğu' = $(if ($sample) { $sample.DiskQueueLength })
+                Saniye = $_.OffsetSeconds; 'Kare ms' = $_.FrameTimeMs; 'Durum' = $relations[$_.SampleRelation]
+                'Çakışan örnek' = $_.SampleIndices.Count
             }
         } | Format-Table -AutoSize | Out-Host
     }
     $stutter.Resources | Select-Object @{n='Kaynak';e={$_.Resource}}, @{n='Takılma ort.';e={$_.DuringHitch}}, @{n='Diğer örneklerin ort.';e={$_.OtherSamples}}, @{n='Gözlem';e={$_.State}} | Format-Table -Wrap -AutoSize | Out-Host
-    Write-Host 'Diğer örnekler karşılaştırma için kullanılır. Aynı ana denk gelen yük, takılmanın olası nedenini araştırmaya yardımcı olur.'
+    Write-Host $stutter.TimingDetail
     foreach ($finding in $stutter.Resources | Where-Object NextStep) { Write-Host $finding.NextStep }
     Write-Host $stutter.NextStep
     Write-Host ('Kare kaydı | {0}' -f $FramePath)
@@ -178,7 +176,10 @@ function Write-PCFixerTroubleshootReport {
             }
             if ($disk.ExcludedEntries) { Write-Host ('Atlanan bağlantı veya çevrimdışı giriş | {0}' -f $disk.ExcludedEntries) }
             if ($disk.RootFilesBytes) { Write-Host ('Doğrudan sürücü kökündeki ölçülen dosyalar | {0}' -f (Format-PCFixerDiskUsageBytes $disk.RootFilesBytes)) }
-            Write-Host 'Klasörler dosya boyutlarının toplamını gösterir. Alt klasörler üst klasör toplamına dahildir.'
+            Write-Host 'Klasörler ana dosya akışları için diskte ayrılan alanı gösterir. Alt klasörler üst klasör toplamına dahildir.'
+            if ($disk.SharedFileCount) {
+                Write-Host ('Birden çok sabit bağlantısı olan dosyalar | {0} dosya | {1} ortak alan' -f $disk.SharedFileCount,(Format-PCFixerDiskUsageBytes $disk.SharedFileBytes))
+            }
             $paths = [Collections.Generic.List[string]]::new()
             Write-Host 'En büyük ölçülen klasörler' -ForegroundColor Cyan
             if (-not $disk.LargestFolders.Count) { Write-Host 'Listelenecek klasör bulunamadı.' }
@@ -187,8 +188,14 @@ function Write-PCFixerTroubleshootReport {
                 $scope = if (-not $folder.Complete) { ' (kısmi)' } else { '' }
                 Write-Host ('{0,2} | {1,12} | {2}{3}' -f $paths.Count, (Format-PCFixerDiskUsageBytes $folder.Bytes), $folder.Path, $scope)
             }
-            if ($disk.PreviousCapturedUtc) {
+            if ($disk.PreviousCapturedUtc -and -not $disk.FolderGrowthComparable) {
+                Write-Host 'Önceki taramada klasör karşılaştırması için gerekli sabit bağlantı bilgisi yok. Sonraki taramada karşılaştırılabilir.'
+            }
+            elseif ($disk.PreviousCapturedUtc) {
                 Write-Host ('En çok büyüyen klasörler | {0} karşılaştırılabilir klasör' -f $disk.ComparableFolders) -ForegroundColor Cyan
+                if ($disk.SharedFoldersSkipped) {
+                    Write-Host ('Sabit bağlantı içeren {0} klasör karşılaştırma dışında tutuldu.' -f $disk.SharedFoldersSkipped)
+                }
                 if (-not $disk.GrowingFolders.Count) { Write-Host 'Karşılaştırılabilen klasörlerde büyüme bulunamadı.' }
                 foreach ($folder in $disk.GrowingFolders) {
                     $paths.Add($folder.Path)

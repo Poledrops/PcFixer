@@ -368,13 +368,39 @@ function Read-PCFixerGameMeasurements {
 function Get-PCFixerLongFrameContext {
     param($Frame, [object[]]$Samples)
 
+    $frequency = [double][Diagnostics.Stopwatch]::Frequency
     foreach ($spike in $Frame.LongFrames) {
-        $frequency = [double][Diagnostics.Stopwatch]::Frequency
         $startQpc = $spike.Qpc - ($spike.FrameTimeMs * $frequency / 1000.0)
-        $nearby = $Samples | Where-Object { $_.StartQpc -le $spike.Qpc -and $_.EndQpc -ge $startQpc } | Select-Object -Last 1
-        $relation = if ($nearby) { 'OverlapsFrame' } else { 'NoNearbySample' }
-        if (-not $nearby) {
-            $nearby = $Samples | Where-Object { $_.EndQpc -lt $startQpc -and ($startQpc - $_.EndQpc) -le 2 * $frequency } | Select-Object -Last 1
+        if ($Frame.PSObject.Properties['FrameClock']) {
+            $position = [Array]::BinarySearch($Frame.FrameClock, [long]$spike.Qpc)
+            if ($position -eq 0) { $startQpc = $Frame.FirstPresentQpc }
+            elseif ($position -gt 0) { $startQpc = $Frame.FrameClock[$position - 1] }
+        }
+        $matches = @(for ($index = 0; $index -lt $Samples.Count; $index++) {
+            $sample = $Samples[$index]
+            if ($sample.PSObject.Properties['StutterCounters']) {
+                $matched = @($sample.StutterCounters.PSObject.Properties.Value | Where-Object {
+                    $_ -and $_.StartQpc -ge $Frame.FirstPresentQpc -and $_.EndQpc -le $Frame.LastPresentQpc -and
+                        $_.EndQpc -gt $startQpc -and ($_.StartQpc -lt $spike.Qpc -or
+                            ($_.StartQpc -eq $spike.Qpc -and $_.EndQpc -eq $spike.Qpc))
+                })
+                if ($matched.Count) { $index }
+            }
+            elseif ($sample.StartQpc -lt $spike.Qpc -and $sample.EndQpc -gt $startQpc) { $index }
+        })
+        $nearby = $null
+        $relation = 'NoNearbySample'
+        if ($matches.Count) {
+            $relation = 'OverlapsFrame'
+            $nearby = $Samples[$matches[-1]]
+        }
+        else {
+            $nearby = $Samples | Where-Object {
+                $times = if ($_.PSObject.Properties['StutterCounters']) {
+                    $_.StutterCounters.PSObject.Properties.Value | Where-Object { $_ -and $_.StartQpc -ge $Frame.FirstPresentQpc } | ForEach-Object EndQpc
+                } else { $_.EndQpc }
+                @($times | Where-Object { $null -ne $_ -and $_ -le $startQpc -and ($startQpc - $_) -le 2 * $frequency }).Count -gt 0
+            } | Select-Object -Last 1
             if ($nearby) { $relation = 'PrecedesFrame' }
         }
         [pscustomobject]@{
@@ -382,6 +408,7 @@ function Get-PCFixerLongFrameContext {
             FrameTimeMs = $spike.FrameTimeMs
             SampleRelation = $relation
             NearbySample = $nearby
+            SampleIndices = $matches
         }
     }
 }
@@ -415,28 +442,47 @@ function Get-PCFixerGameStutterDiagnosis {
     $threshold = $Frame.Pacing.RelativeHitchThresholdMs
     $frequency = [double][Diagnostics.Stopwatch]::Frequency
     $hitches = @($LongFrameContext | Where-Object FrameTimeMs -ge $threshold | Sort-Object OffsetSeconds)
-    $overlap = [Collections.Generic.HashSet[long]]::new()
+    $overlap = [Collections.Generic.HashSet[int]]::new()
     $frames = @(foreach ($hitch in $hitches) {
-        $sample = if ($hitch.SampleRelation -eq 'OverlapsFrame') { $hitch.NearbySample }
-        if ($sample) { $null = $overlap.Add($sample.EndQpc) }
+        foreach ($index in $hitch.SampleIndices) { $null = $overlap.Add($index) }
+        $lastSample = if ($hitch.SampleIndices.Count) { $Samples[$hitch.SampleIndices[-1]] }
         [pscustomobject]@{
             OffsetSeconds = $hitch.OffsetSeconds; FrameTimeMs = [Math]::Round($hitch.FrameTimeMs, 2); SampleRelation = $hitch.SampleRelation
-            SampleEndSeconds = $(if ($sample) { [Math]::Round(($sample.EndQpc - $Frame.FirstPresentQpc) / $frequency, 4) } else { $null })
+            SampleIndices = $hitch.SampleIndices
+            SampleEndSeconds = $(if ($lastSample) { [Math]::Round(($lastSample.EndQpc - $Frame.FirstPresentQpc) / $frequency, 4) })
         }
     })
 
-    $timeline = @(foreach ($sample in $Samples) {
+    $timeline = @(for ($index = 0; $index -lt $Samples.Count; $index++) {
+        $sample = $Samples[$index]
         $gameGpu = $sample.Gaming.GameGpu
-        [pscustomobject]@{
+        $values = [ordered]@{
             StartSeconds = [Math]::Round(($sample.StartQpc - $Frame.FirstPresentQpc) / $frequency, 4)
             EndSeconds = [Math]::Round(($sample.EndQpc - $Frame.FirstPresentQpc) / $frequency, 4)
-            LinkedToLongFrame = $overlap.Contains($sample.EndQpc)
+            LinkedToLongFrame = $overlap.Contains($index)
             CpuPeakPercent = $sample.Gaming.BusiestLogicalProcessorPercent
             GameGpuPercent = $(if ($gameGpu) { $gameGpu.BusiestEnginePercent } else { $null })
             AvailableRamMiB = $sample.AvailableRamMiB
             DiskQueueLength = $sample.DiskQueueLength
             DiskMiBPerSecond = $(if ($null -ne $sample.DiskBytesPerSecond) { [Math]::Round($sample.DiskBytesPerSecond / 1MB, 2) } else { $null })
         }
+        $starts = [ordered]@{}
+        $ends = [ordered]@{}
+        if ($sample.PSObject.Properties['StutterCounters']) {
+            foreach ($metric in $sample.StutterCounters.PSObject.Properties) {
+                $window = $metric.Value
+                $starts[$metric.Name] = $ends[$metric.Name] = $null
+                if ($window -and $window.StartQpc -ge $Frame.FirstPresentQpc -and
+                    $window.EndQpc -gt $Frame.FirstPresentQpc -and $window.EndQpc -le $Frame.LastPresentQpc) {
+                    $values[$metric.Name] = [Math]::Round([double]$window.Value, 2)
+                    $starts[$metric.Name] = [Math]::Round(($window.StartQpc - $Frame.FirstPresentQpc) / $frequency, 4)
+                    $ends[$metric.Name] = [Math]::Round(($window.EndQpc - $Frame.FirstPresentQpc) / $frequency, 4)
+                }
+            }
+        }
+        $values['CounterStartSeconds'] = [pscustomobject]$starts
+        $values['CounterSeconds'] = [pscustomobject]$ends
+        [pscustomobject]$values
     })
 
     $resources = @(
@@ -451,30 +497,57 @@ function Get-PCFixerGameStutterDiagnosis {
     )
     $findings = @(foreach ($resource in $resources) {
         $key = $resource.Metric
-        $withHitch = @($timeline | Where-Object { $_.LinkedToLongFrame -and $null -ne $_.$key })
-        $other = @($timeline | Where-Object { -not $_.LinkedToLongFrame -and $null -ne $_.$key })
-        $near = if ($withHitch.Count) { ($withHitch | Measure-Object -Property $key -Average).Average }
-        $baseline = if ($other.Count) { ($other | Measure-Object -Property $key -Average).Average }
+        $withHitch = [Collections.Generic.List[double]]::new()
+        $other = [Collections.Generic.List[double]]::new()
+        $seen = [Collections.Generic.HashSet[long]]::new()
+        $withoutTime = 0
+        for ($index = 0; $index -lt $Samples.Count; $index++) {
+            $sample = $Samples[$index]
+            $value = $timeline[$index].$key
+            if ($null -eq $value) { continue }
+            $linked = $overlap.Contains($index)
+            if ($sample.PSObject.Properties['StutterCounters']) {
+                $window = $sample.StutterCounters.$key
+                if (-not $window -or $window.StartQpc -lt $Frame.FirstPresentQpc -or
+                    $window.EndQpc -le $Frame.FirstPresentQpc -or $window.EndQpc -gt $Frame.LastPresentQpc) { $withoutTime++; continue }
+                if (-not $seen.Add($window.EndQpc)) { continue }
+                $value = $window.Value
+                $first = [Array]::BinarySearch($Frame.FrameClock, [long]$window.StartQpc)
+                if ($first -lt 0) { $first = -bnot $first }
+                # A window starting at a present can affect the following frame. A point at that present belongs to the frame ending there.
+                elseif ($window.StartQpc -lt $window.EndQpc) { $first++ }
+                $last = [Array]::BinarySearch($Frame.FrameClock, [long]$window.EndQpc)
+                if ($last -lt 0) { $last = -bnot $last }
+                $linked = [Array]::IndexOf($Frame.HitchMask, $true, $first, ($last - $first + 1)) -ge 0
+            }
+            elseif (-not $linked -and $Frame.Pacing.RelativeHitchCount -gt $hitches.Count) { $withoutTime++; continue }
+            if ($linked) { $withHitch.Add($value) }
+            else { $other.Add($value) }
+        }
+        $near = if ($withHitch.Count) { ($withHitch | Measure-Object -Average).Average }
+        $baseline = if ($other.Count) { ($other | Measure-Object -Average).Average }
         $direction = $resource.LoadDirection
         $increased = $null -ne $near -and $null -ne $baseline -and ($near - $baseline) * $direction -ge $resource.Change
         $high = $null -ne $near -and ($near - $resource.Limit) * $direction -ge 0
-        $state = if (-not ($withHitch.Count + $other.Count)) { 'Sayaç okunamadı' }
+        $state = if (-not ($withHitch.Count + $other.Count) -and $withoutTime) { 'Sayaç zamanı doğrulanamadı' }
+            elseif (-not ($withHitch.Count + $other.Count)) { 'Sayaç okunamadı' }
             elseif (-not $withHitch.Count) { 'Takılmayla eşleşen veri yok' }
-            elseif ($increased) { 'Takılma sırasında yük daha yüksek' }
-            elseif ($high) { 'Takılma sırasında yüksek yük' }
+            elseif ($increased) { 'Takılmayla kesişen ölçümlerde yük daha yüksek' }
+            elseif ($high) { 'Takılmayla kesişen ölçümlerde yüksek yük' }
             elseif (-not $other.Count) { 'Karşılaştırma örneği yok' }
             else { 'Belirgin yük artışı gözlenmedi' }
         [pscustomobject]@{
             Resource = $resource.Label; State = $state
             DuringHitch = $(if ($null -ne $near) { [Math]::Round($near, 2) } else { $null })
             OtherSamples = $(if ($null -ne $baseline) { [Math]::Round($baseline, 2) } else { $null })
-            HitchSampleCount = $withHitch.Count; OtherSampleCount = $other.Count
+            HitchSampleCount = $withHitch.Count; OtherSampleCount = $other.Count; UnmatchedTimestampCount = $withoutTime
             NextStep = $(if ($increased -or $high) { $resource.Tip } else { $null })
         }
     })
     [pscustomobject]@{
         ThresholdMs = [Math]::Round($threshold, 2); HitchCount = $Frame.Pacing.RelativeHitchCount
         LinkedSamples = $overlap.Count; LongFrames = $frames; Timeline = $timeline; Resources = $findings
+        TimingDetail = 'Anlık ölçümler kendi zamanıyla, CPU/GPU kullanımı ve aktarım hızı iki ham sayaç örneği arasındaki ölçüm aralığıyla eşleşir. Ortalama yükün hangi karede yoğunlaştığı belirlenemez.'
         NextStep = 'Takılmanın yaşandığı sahneyi aynı ayarlarla yeniden ölçün. Ardından tek bir ayarı değiştirip kare sürelerini karşılaştırın.'
     }
 }
@@ -564,7 +637,7 @@ function Invoke-PCFixerGamingBenchmark {
         } elseif ($Progress) {
             $null = & $Progress 0 'Sayaçlar başlıyor. PresentMon kaydını ve oyun senaryosunu çalıştırın.'
         }
-        $live = Get-PCFixerSystemPerformance -Gaming -TargetProcessId $TargetId -DurationSeconds $sampleSeconds -Progress $Progress -StopRequested $stopCapture
+        $live = Get-PCFixerSystemPerformance -Gaming -TargetProcessId $TargetId -DurationSeconds $sampleSeconds -Progress $Progress -StopRequested $stopCapture -StutterCounters:$DiagnoseStutter
         if ($capture) {
             $remainingMs = [Math]::Max(0, [int](($Seconds + $CaptureDelaySeconds + 8) * 1000 -
                 1000 * ([Diagnostics.Stopwatch]::GetTimestamp() - $startQpc) / [double][Diagnostics.Stopwatch]::Frequency))
@@ -585,7 +658,7 @@ function Invoke-PCFixerGamingBenchmark {
         if ($Progress) { $null = & $Progress 99 'Kare ve sayaç zaman çizelgeleri eşleştiriliyor.' }
         $selector = @{ Path = $source; Format = 'PresentMon'; Metric = 'Presented'; Application = $application; ProcessId = $TargetId }
         if ($SwapChain) { $selector.SwapChain = $SwapChain }
-        $frames = Measure-PCFixerFrameCsv @selector
+        $frames = Measure-PCFixerFrameCsv @selector -IncludeFrameClock:$DiagnoseStutter
         if ($frames.TimestampColumn -ne 'TimeInQPC' -or $frames.FirstPresentQpc -lt $startQpc -or $frames.LastPresentQpc -gt $endQpc) {
             throw 'Yerel TimeInQPC kayıt penceresi sayaç oturumunun içine sığmalıdır. PresentMon için --v1_metrics --qpc_time kullanın.'
         }
@@ -614,7 +687,10 @@ function Invoke-PCFixerGamingBenchmark {
             ExternalMeasurements = @(if ($MeasurementsPath) { Read-PCFixerGameMeasurements $MeasurementsPath })
         }
         if ($DiagnoseStutter) {
-            $stutter = Get-PCFixerGameStutterDiagnosis -Frame $frames -Samples $samples -LongFrameContext $benchmark.LongFrameContext
+            $stutterSamples = @($live.Samples | Where-Object { $_.EndQpc -ge $frames.FirstPresentQpc -and $_.StartQpc -le $frames.LastPresentQpc })
+            $stutter = Get-PCFixerGameStutterDiagnosis -Frame $frames -Samples $stutterSamples -LongFrameContext @(Get-PCFixerLongFrameContext $frames $stutterSamples)
+            $frames.PSObject.Properties.Remove('FrameClock')
+            $frames.PSObject.Properties.Remove('HitchMask')
             $benchmark | Add-Member -NotePropertyName Stutter -NotePropertyValue $stutter
         }
         $benchmark

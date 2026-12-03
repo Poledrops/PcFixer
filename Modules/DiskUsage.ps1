@@ -10,7 +10,7 @@
             $parentKey = if ($parent) { [Convert]::ToBase64String($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($parent))) }
             [pscustomobject]@{
                 Key = $key; ParentKey = $parentKey; Path = $path; Depth = $folder.Depth
-                Bytes = $folder.Bytes; Complete = $folder.Complete
+                Bytes = $folder.Bytes; Complete = $folder.Complete; HasSharedFiles = $folder.HasSharedFiles
             }
         }
     }
@@ -25,8 +25,10 @@ function Compare-PCFixerDiskUsage {
         foreach ($folder in $Previous.Folders) { $known[[string]$folder.Key] = $folder }
     }
     $comparable = 0
+    $sharedSkipped = 0
     $growth = @(foreach ($folder in $Current) {
         if ($folder.Depth -eq 0 -or -not $folder.Complete) { continue }
+        $old = $null
         $previousSize = 0L
         if ($known.ContainsKey($folder.Key)) {
             $old = $known[$folder.Key]
@@ -36,6 +38,10 @@ function Compare-PCFixerDiskUsage {
         elseif (-not $Previous -or $Previous.FolderLimitReached -or -not $known.ContainsKey($folder.ParentKey) -or
             -not $known[$folder.ParentKey].Complete) { continue }
 
+        if ($folder.HasSharedFiles -or ($old -and $old.HasSharedFiles)) {
+            $sharedSkipped++
+            continue
+        }
         $comparable++
         if ($folder.Bytes -gt $previousSize) {
             [pscustomobject]@{ Path = $folder.Path; ChangeBytes = $folder.Bytes - $previousSize; Bytes = $folder.Bytes; Depth = $folder.Depth }
@@ -43,6 +49,7 @@ function Compare-PCFixerDiskUsage {
     })
     [pscustomobject]@{
         ComparableFolders = $comparable
+        SharedFoldersSkipped = $sharedSkipped
         GrowingFolders = @($growth | Sort-Object -Property @{ Expression = 'ChangeBytes'; Descending = $true }, @{ Expression = 'Depth'; Descending = $true }, Path | Select-Object -First 10)
     }
 }
@@ -54,13 +61,14 @@ function Read-PCFixerDiskUsageSnapshot {
     try {
         if ([IO.FileInfo]::new($Path).Length -gt 2MB) { return }
         $data = ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8)) -ErrorAction Stop
-        if ($data.Version -ne 1 -or $data.VolumeId -ne $VolumeId -or $data.FolderLimitReached -isnot [bool] -or
+        if ($data.Version -notin @(1, 2, 3) -or $data.VolumeId -ne $VolumeId -or $data.FolderLimitReached -isnot [bool] -or
             $data.FreeBytes -isnot [ValueType] -or $data.FreeBytes -lt 0 -or @($data.Folders).Count -gt 4096) { return }
         $when = [datetimeoffset]::MinValue
         if (-not [datetimeoffset]::TryParse([string]$data.CapturedUtc, [ref]$when) -or $when -gt [datetimeoffset]::UtcNow) { return }
         foreach ($folder in $data.Folders) {
             if ($folder.Key -cnotmatch '\A[A-Za-z0-9+/]{43}=\z' -or $folder.Complete -isnot [bool] -or
-                $folder.Bytes -isnot [ValueType] -or $folder.Bytes -lt 0) { return }
+                $folder.Bytes -isnot [ValueType] -or $folder.Bytes -lt 0 -or
+                ($data.Version -eq 3 -and $folder.HasSharedFiles -isnot [bool])) { return }
             $null = [long]$folder.Bytes
         }
         $data
@@ -119,9 +127,9 @@ function Get-PCFixerDiskUsage {
                 $previous = Read-PCFixerDiskUsageSnapshot -Path $path -VolumeId $scan.VolumeId
                 if (-not $previous -or [datetimeoffset]$previous.CapturedUtc -lt [datetimeoffset]$captured) {
                     $snapshot = [pscustomobject]@{
-                        Version = 1; CapturedUtc = $captured; VolumeId = $scan.VolumeId; FreeBytes = $free
+                        Version = 3; CapturedUtc = $captured; VolumeId = $scan.VolumeId; FreeBytes = $free
                         FolderLimitReached = $scan.FolderLimitReached
-                        Folders = @($index | Select-Object Key,Bytes,Complete)
+                        Folders = @($index | Select-Object Key,Bytes,Complete,HasSharedFiles)
                     }
                     Save-PCFixerDiskUsageSnapshot -Path $path -Snapshot $snapshot
                     $saved = $true
@@ -136,7 +144,8 @@ function Get-PCFixerDiskUsage {
         }
     }
 
-    $comparison = Compare-PCFixerDiskUsage -Previous $previous -Current $index
+    $folderGrowthComparable = [bool]($previous -and $previous.Version -eq 3)
+    $comparison = Compare-PCFixerDiskUsage -Previous $(if ($folderGrowthComparable) { $previous }) -Current $index
     $largest = @($index | Where-Object { $_.Depth -gt 0 -and $_.Bytes -gt 0 } |
         Sort-Object -Property @{ Expression = 'Bytes'; Descending = $true }, @{ Expression = 'Depth'; Descending = $true }, Path |
         Select-Object -First 10 Path,Bytes,Complete)
@@ -145,6 +154,9 @@ function Get-PCFixerDiskUsage {
         PreviousCapturedUtc = $(if ($previous) { $previous.CapturedUtc })
         FreeChangeBytes = $(if ($previous) { $free - [long]$previous.FreeBytes })
         SnapshotSaved = $saved; Entries = $scan.Entries; RootFilesBytes = $scan.RootFilesBytes; ExcludedEntries = $scan.ExcludedEntries
+        SizeMetric = 'AllocatedDefaultStreamBytes'; SharedFileBytes = $scan.SharedFileBytes; SharedFileCount = $scan.SharedFileCount
+        FolderGrowthComparable = $folderGrowthComparable
+        SharedFoldersSkipped = $comparison.SharedFoldersSkipped
         UnreadableEntries = $scan.UnreadableEntries; ScanLimitReached = $scan.ScanLimitReached; FolderLimitReached = $scan.FolderLimitReached
         LargestFolders = $largest; ComparableFolders = $comparison.ComparableFolders; GrowingFolders = $comparison.GrowingFolders
     }

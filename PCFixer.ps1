@@ -7,6 +7,7 @@ param(
     [string]$ReportPath,
     [switch]$NoPdf,
     [switch]$ApplyDisplayRefresh,
+    [switch]$UndoDisplayRefresh,
     [string]$Path,
     [string]$Manifest,
     [string]$DpcPath,
@@ -41,7 +42,7 @@ if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion -lt [v
 $windowsModules = Join-Path $PSHOME 'Modules'
 $machineModules = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'WindowsPowerShell\Modules'
 $env:PSModulePath = "$windowsModules;$machineModules"
-foreach ($module in @('Assessment','Health','StorageHealth','Performance','ProcessTrace','DisplayRefresh','Gaming','Transactions','Interface','Maintenance','Drivers','Battery','ReportExport','PdfReport','History','DiskUsage','Troubleshoot','AutomaticMaintenance','PowerTrial','Verification','Menu')) {
+foreach ($module in @('Assessment','Health','StorageHealth','Performance','StutterCounters','ProcessTrace','DisplayRefresh','Gaming','Transactions','Interface','Maintenance','Drivers','Battery','ReportExport','PdfReport','History','DiskUsage','Troubleshoot','AutomaticMaintenance','PowerTrial','Verification','Menu')) {
     . (Join-Path $PSScriptRoot ("Modules\{0}.ps1" -f $module))
 }
 
@@ -70,6 +71,7 @@ pcfixer.cmd -Action Performance -Json         Gerçek Windows sayaçları
 pcfixer.cmd -Action Gaming -Json              Oyun ayarları, grafik, sıcaklık, sürücü ve kaynak tanısı
 pcfixer.cmd -Action DisplayRefresh -Json     Mevcut çözünürlükte etkin ve Windows'un sınadığı en yüksek Hz
 pcfixer.cmd -Action DisplayRefresh -ApplyDisplayRefresh   15 saniyelik onaylı ekran modu denemesi
+pcfixer.cmd -Action DisplayRefresh -UndoDisplayRefresh    Kaydedilen denemenin önceki hızına dön
 pcfixer.cmd -Action GameBenchmark -ProcessId 1234 -DurationSeconds 45 -Path "oyun.csv" -ReportPath "oyun.json"
                                               -PresentMonPath "C:\Araclar\PresentMon.exe" ile kayıt da otomatik başlar
 pcfixer.cmd -Action ProcessTrace -ProcessId 1234 -DurationSeconds 30 -IncludeGpu -Json
@@ -114,6 +116,17 @@ function Invoke-PCFixerAction {
             if ($Json -and ($Manifest -or $ApplyDisplayRefresh)) {
                 throw 'Etkileşimli güç planı ve ekran denemeleri için -Json olmadan çalıştırın.'
             }
+            try { $targetReport = Resolve-PCFixerMaintenanceReportPath $ReportPath }
+            catch {
+                if (-not $Json) { throw }
+                $invalidOutput = [pscustomobject]@{
+                    Format = 'Report'
+                    Required = $true; State = 'Failed'; Detail = $_.Exception.Message
+                }
+                $report = [pscustomobject]@{ Failed = $false; Cancelled = $false; Results = @(); ReportOutputs = @($invalidOutput) }
+                ConvertTo-Json -InputObject (Get-PCFixerMaintenanceReportData -Report $report) -Depth 8
+                exit 1
+            }
             $maintenanceArgs = @{
                 EventDays = $EventDays; ProbeGateway = $ProbeGateway
                 PowerTrialManifest = $Manifest; TryDisplayRefresh = $ApplyDisplayRefresh
@@ -121,7 +134,7 @@ function Invoke-PCFixerAction {
             if ($Json) {
                 $report = Invoke-PCFixerAutomaticMaintenance @maintenanceArgs 3> $null 6> $null
                 Add-PCFixerReportTrend $report -Quiet 6> $null
-                Save-PCFixerMaintenanceOutputs -Report $report -ReportPath $ReportPath -NoPdf:$NoPdf 6> $null
+                Save-PCFixerMaintenanceOutputs -Report $report -ReportPath $targetReport -NoPdf:$NoPdf 6> $null
                 $export = Get-PCFixerMaintenanceReportData -Report $report
                 ConvertTo-Json -InputObject $export -Depth 8
             }
@@ -129,9 +142,9 @@ function Invoke-PCFixerAction {
                 $report = Invoke-PCFixerAutomaticMaintenance @maintenanceArgs
                 Write-PCFixerAutomaticReport $report
                 Add-PCFixerReportTrend $report
-                Save-PCFixerMaintenanceOutputs -Report $report -ReportPath $ReportPath -NoPdf:$NoPdf
+                Save-PCFixerMaintenanceOutputs -Report $report -ReportPath $targetReport -NoPdf:$NoPdf
             }
-            if ($report.Failed) { exit 1 }
+            if (-not $FromMenu -and ($report.Failed -or @($report.ReportOutputs | Where-Object { $_.Required -and $_.State -eq 'Failed' }).Count)) { exit 1 }
         }
         'QuickCheck' { Write-PCFixerQuickCheck (Get-PCFixerQuickCheck -Days $EventDays) -Json:$Json }
         'IncidentTimeline' {
@@ -244,8 +257,17 @@ function Invoke-PCFixerAction {
             }
         }
         'DisplayRefresh' {
-            if ($ApplyDisplayRefresh -and $Json) { throw 'Ekran modu denemesi CMD onayı gerektirir. JSON yalnızca tanıda kullanılabilir.' }
-            if ($ApplyDisplayRefresh -or $FromMenu) { Write-PCFixerReport (Invoke-PCFixerDisplayRefresh) }
+            if (($ApplyDisplayRefresh -or $UndoDisplayRefresh) -and $Json) { throw 'Ekran modu değişiklikleri için -Json olmadan çalıştırın.' }
+            if ($ApplyDisplayRefresh -and $UndoDisplayRefresh) { throw 'Ekran denemesi ve geri alma ayrı komutlardır.' }
+            $undo = $UndoDisplayRefresh
+            if ($FromMenu -and -not $undo) {
+                Initialize-PCFixerDisplayRefresh
+                if ([PCFixer.DisplayRefresh]::HasSavedUndo()) {
+                    $undo = (Read-Host 'Kayıtlı ekran denemesini geri almak için G yazın | Tanı için Enter') -ieq 'G'
+                }
+            }
+            if ($undo) { Write-PCFixerReport (Invoke-PCFixerDisplayRefreshUndo) }
+            elseif ($ApplyDisplayRefresh -or $FromMenu) { Write-PCFixerReport (Invoke-PCFixerDisplayRefresh) }
             $screens = @(Get-PCFixerDisplayRefresh)
             if ($Json) { Write-PCFixerReport ([pscustomobject]@{ Screens = $screens }) -Json }
             else { Write-PCFixerDisplayScreens $screens }
@@ -453,6 +475,7 @@ function Show-PCFixerMenu {
             '1' {
                 Write-Host 'Oyun tanısı ve bakım başladı. Güvenli durdurma için 0 tuşuna basabilirsiniz.' -ForegroundColor Cyan
                 try {
+                    $targetReport = Resolve-PCFixerMaintenanceReportPath $ReportPath
                     $maintenanceArgs = @{
                         EventDays = $EventDays; ProbeGateway = $ProbeGateway; PowerTrialManifest = $Manifest
                         StopRequested = ${function:Test-PCFixerMaintenanceStopKey}; TryDisplayRefresh = $true
@@ -460,7 +483,7 @@ function Show-PCFixerMenu {
                     $report = Invoke-PCFixerAutomaticMaintenance @maintenanceArgs
                     Write-PCFixerAutomaticReport $report
                     Add-PCFixerReportTrend $report
-                    Save-PCFixerMaintenanceOutputs -Report $report -ReportPath $ReportPath -NoPdf:$NoPdf
+                    Save-PCFixerMaintenanceOutputs -Report $report -ReportPath $targetReport -NoPdf:$NoPdf
                     if ($report.Cancelled) { return }
                 }
                 catch { Write-Host $_.Exception.Message -ForegroundColor Red }
@@ -489,6 +512,7 @@ function Show-PCFixerMenu {
 }
 
 try {
+    if ($UndoDisplayRefresh -and $Action -ne 'DisplayRefresh') { throw '-UndoDisplayRefresh için -Action DisplayRefresh kullanın.' }
     if ($Action -ne 'Help') {
         $compatibility = Get-PCFixerCompatibility
         if (-not $compatibility.IsSupported -or -not $compatibility.IsNativeProcess) {

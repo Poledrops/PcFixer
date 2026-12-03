@@ -108,6 +108,12 @@ function Get-PCFixerAssessmentItems {
     $reviewDisks = 'Önemli dosyalarınızın yedeğini doğrulayın. Ayrıntılı menüde 21 ile Disk ve kurtarma raporunu açın.'
     if ($unhealthyDisks.Count) { Add-Item 'crit' 'Fiziksel disk sağlığı' ('Windows {0} fiziksel diskin sağlıksız olduğunu bildirdi.' -f $unhealthyDisks.Count) $reviewDisks }
     if ($diskWarnings.Count) { Add-Item 'warn' 'Fiziksel disk sağlığı' ('Windows {0} fiziksel disk için sağlık uyarısı bildirdi.' -f $diskWarnings.Count) $reviewDisks }
+    $uncorrected = @($physicalDisks | Where-Object {
+        @(Get-PCFixerList $_ 'Observations') -contains 'UncorrectedErrorsReported'
+    })
+    if ($uncorrected.Count) {
+        Add-Item 'warn' 'Düzeltilemeyen disk hataları' ('Windows, {0} fiziksel diskin sayaçlarında düzeltilemeyen okuma veya yazma hatası bildirdi.' -f $uncorrected.Count) $reviewDisks
+    }
     $unknownDisks = @($physicalDisks | Where-Object { (Get-PCFixerProp $_ 'ReportedHealth') -notin @('Healthy', 'Warning', 'Unhealthy') })
     if ((Get-PCFixerProp $diskInventory 'InventoryState') -ne 'Available' -or (Get-PCFixerProp $diskInventory 'DeviceLimitReached') -or -not $physicalDisks.Count -or $unknownDisks.Count) {
         Add-Item 'missing' 'Fiziksel disk sağlığı' 'Disk envanteri veya aygıt sağlık bilgisi eksik.'
@@ -131,10 +137,10 @@ function Get-PCFixerAssessmentItems {
     $memory = Get-PCFixerProp $profile 'Memory'
     $available = Get-PCFixerProp $memory 'AvailablePercent'
     $committed = Get-PCFixerProp $memory 'CommittedPercent'
-    if ($null -ne $available) {
+    if ($null -ne $available -or $null -ne $committed) {
         $text = 'Kullanılabilir bellek %{0}, işlenen (commit) bellek %{1}.' -f (Format-PCFixerNumber $available 'N0'), (Format-PCFixerNumber $committed 'N0')
-        if ($available -lt 10 -or ($null -ne $committed -and $committed -gt 85)) { Add-Item 'warn' 'Bellek' ($text + ' Bellek baskısı yüksek.') 'Görev Yöneticisi > İşlemler ekranında Bellek sütununa göre sıralayıp en çok bellek kullanan uygulamaları inceleyin.' }
-        elseif ($null -ne $committed) { Add-Item 'ok' 'Bellek' $text }
+        if (($null -ne $available -and $available -lt 10) -or ($null -ne $committed -and $committed -gt 85)) { Add-Item 'warn' 'Bellek' ($text + ' Bellek baskısı yüksek.') 'Görev Yöneticisi > İşlemler ekranında Bellek sütununa göre sıralayıp en çok bellek kullanan uygulamaları inceleyin.' }
+        elseif ($null -ne $available -and $null -ne $committed) { Add-Item 'ok' 'Bellek' $text }
     }
     if ($null -eq $available -or $null -eq $committed) { Add-Item 'missing' 'Bellek' 'Kullanılabilir bellek veya commit oranı okunamadı.' }
 
@@ -146,7 +152,10 @@ function Get-PCFixerAssessmentItems {
         $observed = ($critical | Measure-Object -Property ObservedCount -Sum).Sum
         Add-Item 'warn' 'Sistem kararlılığı' ("{0} olay türünde {1} kayıt okundu." -f $critical.Count, $observed) 'Ana menüde 3 ile Çökme ve sistem olayları çizelgesini açın ve sorunun yaşandığı saati inceleyin.'
     }
-    elseif ($ntfs.Count -gt 0) { Add-Item 'info' 'Sistem kararlılığı' ('Okunan kayıtlarda {0} NTFS olayı bulundu.' -f (Get-PCFixerProp $ntfs[0] 'ObservedCount')) }
+    if ($ntfs.Count -gt 0) {
+        $observed = ($ntfs | Measure-Object -Property ObservedCount -Sum).Sum
+        Add-Item 'warn' 'NTFS dosya sistemi' ('Günlükte {0} NTFS (55 veya 98) olayı okundu.' -f $observed) 'Önemli dosyaların yedeğini doğrulayın. Olay Görüntüleyicisi ekranında etkilenen birimi ve olay saatini kontrol edin.'
+    }
     if ($signals.Count -eq 0 -or (Get-PCFixerProp $reliability 'Availability') -ne 'Available') { Add-Item 'missing' 'Sistem olay günlüğü' 'Olay günlüğü kapsamı eksik veya okunamadı.' }
     elseif (-not $critical.Count -and -not $ntfs.Count) { Add-Item 'ok' 'Sistem kararlılığı' 'Seçili donanım, disk, güç ve çökme olaylarından kayıt yok.' }
 
@@ -158,19 +167,25 @@ function Get-PCFixerAssessmentItems {
     else { Add-Item 'ok' 'Sürücüler' 'İmzasız veya eski sürücü bulunmadı.' }
 
     $battery = Get-PCFixerProp $context 'Battery'
-    if ((Get-PCFixerProp $battery 'SourceState') -eq 'Available') {
-        $cell = @(Get-PCFixerList $battery 'Batteries')[0]
+    $batteryState = Get-PCFixerProp $battery 'SourceState'
+    $cells = @(Get-PCFixerList $battery 'Batteries')
+    if ($batteryState -eq 'Unavailable' -or ($batteryState -eq 'Available' -and -not $cells.Count)) {
+        Add-Item 'missing' 'Pil' 'Pil bilgisi okunamadı.'
+    }
+    $cellNumber = 0
+    foreach ($cell in $cells) {
+        $cellNumber++
+        $area = if ($cells.Count -gt 1) { "Pil $cellNumber" } else { 'Pil' }
         $wear = Get-PCFixerProp $cell 'WearPercent'
-        $batteryWarn = @(@(Get-PCFixerList $battery 'Findings') | Where-Object { (Get-PCFixerProp $_ 'Severity') -eq 'Warning' })
-        if ($null -eq $wear) { Add-Item 'missing' 'Pil' 'Pil kapasitesi okunamadı.' }
-        elseif ($batteryWarn.Count -gt 0) { Add-Item 'warn' 'Pil' ('Tam şarj kapasitesi tasarım değerinin %{0} altında.' -f (Format-PCFixerNumber $wear 'N0')) 'Prizden ayrıldığında kullanım süresi de azaldıysa üreticinin pil tanı aracını çalıştırın.' }
-        else { Add-Item 'ok' 'Pil' ('Pil sağlığı %{0}.' -f (Format-PCFixerNumber (Get-PCFixerProp $cell 'HealthPercent') 'N0')) }
+        if ($null -eq $wear) { Add-Item 'missing' $area 'Pil kapasitesi okunamadı veya aynı pile ait ölçümler doğrulanamadı.' }
+        elseif ($wear -ge 30) { Add-Item 'warn' $area ('Tam şarj kapasitesi tasarım değerinin %{0} altında.' -f (Format-PCFixerNumber $wear 'N0')) 'Prizden ayrıldığında kullanım süresi de azaldıysa üreticinin pil tanı aracını çalıştırın.' }
+        else { Add-Item 'ok' $area ('Pil sağlığı %{0}.' -f (Format-PCFixerNumber (Get-PCFixerProp $cell 'HealthPercent') 'N0')) }
     }
 
     foreach ($check in @(Get-PCFixerList $Report 'NativeChecks')) {
         $name = (@($check.Stage, $check.Volume) | Where-Object { $_ }) -join ' · '
         if ($check.State -eq 'Finding') { Add-Item 'warn' $name $check.Detail $check.NextStep }
-        elseif ($check.State -in @('Unknown', 'Error')) { Add-Item 'missing' $name $check.Detail $check.NextStep }
+        elseif ($check.State -in @('Unknown', 'Error', 'TimedOut', 'Skipped')) { Add-Item 'missing' $name $check.Detail $check.NextStep }
     }
     if ($Report.PSObject.Properties['NativeChecks']) {
         $coreChecks = @('Windows bütünlüğü', 'Bileşen deposu', 'Disk denetimi')
@@ -494,7 +509,9 @@ tr { break-inside: avoid; } tbody tr:nth-child(even) td { background: var(--soft
     }
     [void]$html.Append((ConvertTo-PCFixerPdfTable -Headers @('Adım', 'Durum', 'Ayrıntı') -Rows @($stepRows)))
     $nativeRows = @(foreach ($check in @(Get-PCFixerList $Report 'NativeChecks')) {
-        , @($check.Stage, $check.Tool, $check.Volume, $check.ExitCode, $check.Status, $check.Detail, $check.NextStep)
+        $elapsed = Get-PCFixerProp $check 'ElapsedSeconds'
+        $status = if ($null -ne $elapsed) { '{0} ({1} sn)' -f $check.Status,(Format-PCFixerNumber $elapsed 'N1') } else { $check.Status }
+        , @($check.Stage, $check.Tool, $check.Volume, $check.ExitCode, $status, $check.Detail, $check.NextStep)
     })
     if ($nativeRows.Count) {
         [void]$html.Append('<h3>Windows araçları</h3>')
@@ -617,13 +634,15 @@ tr { break-inside: avoid; } tbody tr:nth-child(even) td { background: var(--soft
 
     $batteryInfo = Get-PCFixerProp $context 'Battery'
     if ((Get-PCFixerProp $batteryInfo 'SourceState') -eq 'Available') {
-        $batteryRows = @(@(Get-PCFixerList $batteryInfo 'Batteries') | ForEach-Object { , @(
+        $batteryIndex = 0
+        $batteryRows = @(@(Get-PCFixerList $batteryInfo 'Batteries') | ForEach-Object { $batteryIndex++; , @(
+            $batteryIndex,
             $(if ($null -ne (Get-PCFixerProp $_ 'ChargePercent')) { '%' + (Get-PCFixerProp $_ 'ChargePercent') } else { '-' }),
             $(if ($null -ne (Get-PCFixerProp $_ 'HealthPercent')) { '%' + (Format-PCFixerNumber (Get-PCFixerProp $_ 'HealthPercent') 'N0') } else { '-' }),
             $(if ($null -ne (Get-PCFixerProp $_ 'WearPercent')) { '%' + (Format-PCFixerNumber (Get-PCFixerProp $_ 'WearPercent') 'N0') } else { '-' }),
             $(if ($null -ne (Get-PCFixerProp $_ 'CycleCount')) { [string](Get-PCFixerProp $_ 'CycleCount') } else { '-' })) })
         [void]$html.Append('<h3>Pil durumu</h3>')
-        [void]$html.Append((ConvertTo-PCFixerPdfTable -Headers @('Şarj', 'Sağlık', 'Aşınma', 'Döngü') -NoWrap @(0, 1, 2, 3) -Rows $batteryRows))
+        [void]$html.Append((ConvertTo-PCFixerPdfTable -Headers @('Pil', 'Şarj', 'Sağlık', 'Aşınma', 'Döngü') -NoWrap @(0, 1, 2, 3, 4) -Rows $batteryRows))
     }
 
     $gaming = Get-PCFixerProp $context 'Gaming'
@@ -703,8 +722,12 @@ function ConvertTo-PCFixerPdfFile {
         $stream = [IO.File]::OpenRead($temporaryPdf)
         try { [void]$stream.Read($header, 0, 5) } finally { $stream.Dispose() }
         if ([Text.Encoding]::ASCII.GetString($header) -ne '%PDF-') { throw 'Üretilen dosya geçerli bir PDF değil.' }
-        if ([IO.File]::Exists($PdfPath)) { throw 'PDF dosyası zaten var. Üzerine yazılmaz.' }
-        [IO.File]::Copy($temporaryPdf, $PdfPath, $false)
+        $staging = Join-Path ([IO.Path]::GetDirectoryName($PdfPath)) ('.pcfixer-' + [guid]::NewGuid().ToString('N') + '.pdf.tmp')
+        try {
+            [IO.File]::Copy($temporaryPdf, $staging, $false)
+            [IO.File]::Move($staging, $PdfPath)
+        }
+        finally { [IO.File]::Delete($staging) }
     }
     finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
     $PdfPath
@@ -739,15 +762,34 @@ function Save-PCFixerMaintenanceOutputs {
     param($Report, [string]$ReportPath, [switch]$NoPdf)
 
     $pdfRequested = $ReportPath -and [IO.Path]::GetExtension($ReportPath).ToLowerInvariant() -eq '.pdf'
-    if ($ReportPath -and -not $pdfRequested) {
-        $saved = Export-PCFixerMaintenanceReport -Report $Report -Path $ReportPath
-        Write-Host ('Rapor kaydedildi: {0}' -f $saved) -ForegroundColor Cyan
-    }
+    $outputs = [Collections.Generic.List[object]]::new()
     if ($pdfRequested -or -not $NoPdf) {
+        $output = [pscustomobject]@{ Format = 'PDF'; Required = [bool]$pdfRequested; State = 'Saved'; Detail = '' }
         try {
             $pdf = if ($pdfRequested) { Export-PCFixerPdfReport -Report $Report -Path $ReportPath } else { Export-PCFixerPdfReport -Report $Report }
             Write-Host ('PDF raporu kaydedildi: {0}' -f $pdf) -ForegroundColor Cyan
         }
-        catch { Write-Host ('PDF raporu oluşturulamadı: {0}' -f $_.Exception.Message) -ForegroundColor Yellow }
+        catch {
+            $output.State = 'Failed'
+            $output.Detail = $_.Exception.Message
+            Write-Host ('PDF raporu oluşturulamadı: {0}' -f $output.Detail) -ForegroundColor Yellow
+        }
+        $outputs.Add($output)
     }
+    if ($ReportPath -and -not $pdfRequested) {
+        $format = [IO.Path]::GetExtension($ReportPath).TrimStart('.').ToUpperInvariant()
+        $output = [pscustomobject]@{ Format = $format; Required = $true; State = 'Saved'; Detail = '' }
+        $outputs.Add($output)
+        $Report | Add-Member -NotePropertyName ReportOutputs -NotePropertyValue $outputs.ToArray() -Force
+        try {
+            $saved = Export-PCFixerMaintenanceReport -Report $Report -Path $ReportPath
+            Write-Host ('Rapor kaydedildi: {0}' -f $saved) -ForegroundColor Cyan
+        }
+        catch {
+            $output.State = 'Failed'
+            $output.Detail = $_.Exception.Message
+            Write-Host ('Rapor oluşturulamadı: {0}' -f $output.Detail) -ForegroundColor Yellow
+        }
+    }
+    $Report | Add-Member -NotePropertyName ReportOutputs -NotePropertyValue $outputs.ToArray() -Force
 }

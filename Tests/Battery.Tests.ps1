@@ -16,13 +16,22 @@ function Invoke-PCFixerReadQuery {
     if ($script:mode -eq 'fail') { return [pscustomobject]@{ Available = $false; Items = @() } }
     if ($text -match 'Win32_Battery') {
         if ($script:mode -eq 'none') { return [pscustomobject]@{ Available = $true; Items = @() } }
+        if ($script:mode -eq 'dual') { return [pscustomobject]@{ Available = $true; Items = @([pscustomobject]@{},[pscustomobject]@{}) } }
         return [pscustomobject]@{ Available = $true; Items = @([pscustomobject]@{ EstimatedChargeRemaining = 80; BatteryStatus = 2; DeviceID = 'SECRET-ID' }) }
+    }
+    if ($script:mode -eq 'dual') {
+        $rows = switch -Regex ($text) {
+            'BatteryStaticData' { [pscustomobject]@{ InstanceName = 'SECRET-A'; DesignedCapacity = 80000 }; [pscustomobject]@{ InstanceName = 'SECRET-B'; DesignedCapacity = 40000 } }
+            'BatteryFullChargedCapacity' { [pscustomobject]@{ InstanceName = 'SECRET-B'; FullChargedCapacity = 38000 }; [pscustomobject]@{ InstanceName = 'SECRET-A'; FullChargedCapacity = 76000 } }
+            'BatteryCycleCount' { [pscustomobject]@{ InstanceName = 'SECRET-B'; CycleCount = 60 }; [pscustomobject]@{ InstanceName = 'SECRET-A'; CycleCount = 80 } }
+        }
+        return [pscustomobject]@{ Available = $true; Items = @($rows) }
     }
     if ($script:mode -eq 'nocap' -and $text -match 'BatteryFullChargedCapacity') { return [pscustomobject]@{ Available = $false; Items = @() } }
     $full = switch ($script:mode) { 'worn' { 30000 } 'mid' { 40000 } default { 49000 } }
-    if ($text -match 'BatteryStaticData') { return [pscustomobject]@{ Available = $true; Items = @([pscustomobject]@{ DesignedCapacity = 50000; SerialNumber = 'SECRET-SN' }) } }
-    if ($text -match 'BatteryFullChargedCapacity') { return [pscustomobject]@{ Available = $true; Items = @([pscustomobject]@{ FullChargedCapacity = $full }) } }
-    [pscustomobject]@{ Available = $true; Items = @([pscustomobject]@{ CycleCount = 321 }) }
+    if ($text -match 'BatteryStaticData') { return [pscustomobject]@{ Available = $true; Items = @([pscustomobject]@{ InstanceName = 'SECRET-A'; DesignedCapacity = 50000; SerialNumber = 'SECRET-SN' }) } }
+    if ($text -match 'BatteryFullChargedCapacity') { return [pscustomobject]@{ Available = $true; Items = @([pscustomobject]@{ InstanceName = 'SECRET-A'; FullChargedCapacity = $full }) } }
+    [pscustomobject]@{ Available = $true; Items = @([pscustomobject]@{ InstanceName = 'SECRET-A'; CycleCount = 321 }) }
 }
 
 $r = Get-PCFixerBatteryAssessment
@@ -37,6 +46,11 @@ Assert-BatteryTest (@($r.Findings | Where-Object Severity -eq 'Info').Count -eq 
 
 $script:mode = 'good'
 Assert-BatteryTest (@((Get-PCFixerBatteryAssessment).Findings).Count -eq 0) 'A healthy battery must have no findings.'
+
+$script:mode = 'dual'
+$r = Get-PCFixerBatteryAssessment
+Assert-BatteryTest (($r.Batteries.WearPercent -join ',') -eq '5,5' -and ($r.Batteries.CycleCount -join ',') -eq '80,60' -and -not $r.Findings.Count) 'Different provider row order must not mix battery measurements.'
+Assert-BatteryTest ((ConvertTo-Json -InputObject $r -Depth 6) -notmatch 'SECRET') 'Joined instance keys must stay private.'
 
 $script:mode = 'nocap'
 $r = Get-PCFixerBatteryAssessment

@@ -41,6 +41,12 @@ Assert-DisplayTest ($result -eq 'RecoveryUnverified') 'An unverified recovery mu
 
 Initialize-PCFixerDisplayRefresh
 $nativeType = [PCFixer.DisplayRefresh]
+$validateRecord = $nativeType.GetMethod('ValidateUndoRecord', [Reflection.BindingFlags]'NonPublic,Static')
+$validRecord = [string[]]@('1',('A' * 44),('B' * 44),'1920x1080','1920/1080/0/0/0/32/0/0','60','120')
+$arguments = [object[]]@($validRecord,[uint32]0,[uint32]0)
+Assert-DisplayTest ($validateRecord.Invoke($null,$arguments) -and $arguments[1] -eq 60 -and $arguments[2] -eq 120) 'The recovery record must preserve the original and accepted rates.'
+$validRecord[6] = '25'
+Assert-DisplayTest (-not $validateRecord.Invoke($null,$arguments)) 'Invalid saved rates must be rejected before changing the screen.'
 $binding = [Reflection.BindingFlags]'NonPublic,Static'
 $modeType = $nativeType.GetNestedType('Mode', [Reflection.BindingFlags]::NonPublic)
 function New-DisplayModeFixture {
@@ -93,6 +99,8 @@ namespace PCFixer {
             public int ActiveHz = 60, MaxTestedHz = 120, Width = 1920, Height = 1080;
         }
         public sealed class Trial { public ScreenInfo Screen = new ScreenInfo(); }
+        public static bool HasSavedUndo() { return false; }
+        public static string UndoSaved() { Console.Error.WriteLine("undo"); return "Undone"; }
         public static Trial PreparePrimary() { return new Trial(); }
         public static bool Preview(Trial trial) { Console.Error.WriteLine("preview"); return true; }
         public static bool Keep(Trial trial) { Console.Error.WriteLine("keep"); return true; }
@@ -131,6 +139,11 @@ namespace PCFixer {
             if (-not $guard.HasExited) { $guard.Kill(); $null = $guard.WaitForExit(3000) }
             $guard.Dispose()
         }
+    }
+    & {
+        . $modulePath
+        $undone = Invoke-PCFixerDisplayRefreshUndo
+        Assert-DisplayTest ($undone.State -eq 'Undone') 'The undo command must reach the same protected subprocess.'
     }
 }
 finally {

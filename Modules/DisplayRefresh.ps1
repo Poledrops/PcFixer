@@ -49,21 +49,51 @@ function Invoke-PCFixerDisplayTrialSession {
     $result
 }
 
-function Invoke-PCFixerDisplayRefresh {
-    param([scriptblock]$OnStop)
-    if ([Console]::IsInputRedirected) { throw 'Ekran modu denemesi etkileşimli bir CMD oturumu gerektirir.' }
-    $null = [Console]::KeyAvailable
+function Start-PCFixerDisplayGuard {
+    param([switch]$Undo)
+
     $guard = Join-Path (Split-Path -Parent $PSScriptRoot) 'Native\DisplayRefreshGuard.ps1'
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
     $start.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' + $guard + '"'
+    if ($Undo) { $start.Arguments += ' -Undo' }
     $start.WorkingDirectory = [Environment]::SystemDirectory
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    $process = [Diagnostics.Process]::Start($start)
+    [Diagnostics.Process]::Start($start)
+}
+
+function Invoke-PCFixerDisplayRefreshUndo {
+    $process = Start-PCFixerDisplayGuard -Undo
+    try {
+        $null = $process.StandardError.ReadToEndAsync()
+        $process.StandardInput.Close()
+        $response = $process.StandardOutput.ReadLineAsync()
+        if (-not $response.Wait(12000)) { throw 'Ekranı geri alma işlemi zamanında sonuç bildirmedi.' }
+        switch -CaseSensitive ($response.Result) {
+            'Undone' { [pscustomobject]@{ State = 'Undone'; Detail = 'Önceki ekran yenileme hızı doğrulandı ve geri alma kaydı kapatıldı.' } }
+            'NoUndo' { [pscustomobject]@{ State = 'Skipped'; Detail = 'Bu Windows kullanıcısı için kaydedilmiş ekran denemesi yok.' } }
+            'Busy' { throw 'Başka bir ekran işlemi etkin. Tamamlandıktan sonra yeniden deneyin.' }
+            'UndoInvalid' { throw 'Ekran geri alma kaydı okunamadı. Önceki hızı Windows Gelişmiş ekran ayarlarından seçin.' }
+            'UndoConflict' { throw 'Ekran bağlantısı, çözünürlük veya yenileme hızı değişmiş. Kayıt korundu. Özgün ekran düzeniyle yeniden deneyin.' }
+            'RecoveryUnverified' { throw 'Önceki ekran ayarı doğrulanamadı. Kayıt korundu. Windows Gelişmiş ekran ayarlarını kontrol edin.' }
+            default { throw 'Ekran geri alma işlemi doğrulanamadı.' }
+        }
+    }
+    finally {
+        if (-not $process.HasExited) { $null = $process.WaitForExit(2000) }
+        $process.Dispose()
+    }
+}
+
+function Invoke-PCFixerDisplayRefresh {
+    param([scriptblock]$OnStop)
+    if ([Console]::IsInputRedirected) { throw 'Ekran modu denemesi etkileşimli bir CMD oturumu gerektirir.' }
+    $null = [Console]::KeyAvailable
+    $process = Start-PCFixerDisplayGuard
     $null = $process.StandardError.ReadToEndAsync()
     $controlC = [Console]::TreatControlCAsInput
     try {
@@ -74,6 +104,9 @@ function Invoke-PCFixerDisplayRefresh {
         }
         if ($plan.Result -eq 'Busy') {
             return [pscustomobject]@{ State = 'Skipped'; Detail = 'Başka bir ekran modu denemesi etkin.' }
+        }
+        if ($plan.Result -eq 'UndoPending') {
+            return [pscustomobject]@{ State = 'Skipped'; Detail = 'Önceki ekran denemesi kayıtlı. Geri almak için -Action DisplayRefresh -UndoDisplayRefresh kullanın.' }
         }
         if ($plan.Result -notmatch '\APlan (\d+) (\d+) (\d+) (\d+)\z') { throw 'Ekran modu denemesi hazırlanamadı.' }
         $oldHz, $newHz, $width, $height = $Matches[1], $Matches[2], $Matches[3], $Matches[4]
@@ -119,7 +152,7 @@ function Invoke-PCFixerDisplayRefresh {
             $result = $reply.Result
         }
         switch ($result) {
-            'Kept' { [pscustomobject]@{ State = 'Kept'; Detail = ("{0}x{1} çözünürlükte {2} Hz kaydedildi." -f $width,$height,$newHz) } }
+            'Kept' { [pscustomobject]@{ State = 'Kept'; Detail = ("{0}x{1} çözünürlükte {2} Hz kaydedildi. Geri almak için -Action DisplayRefresh -UndoDisplayRefresh kullanın." -f $width,$height,$newHz) } }
             'RolledBack' { [pscustomobject]@{ State = 'RolledBack'; Detail = ("Önceki {0} Hz modu geri yüklendi." -f $oldHz) } }
             'RecoveryUnverified' { throw 'Önceki ekran ayarı doğrulanamadı. Windows Gelişmiş ekran ayarlarından özgün yenileme hızını seçin.' }
             { $_ -in @('PreviewFailed','SaveFailed','TrialFailed') } { throw 'Yeni ekran modu doğrulanamadı. Önceki mod korundu veya geri yüklendi.' }

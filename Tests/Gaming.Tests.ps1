@@ -1,7 +1,7 @@
 #requires -Version 5.1
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
-foreach ($module in @('Assessment','Performance','Interface','Gaming','PowerTrial')) {
+foreach ($module in @('Assessment','Performance','StutterCounters','Interface','Gaming','PowerTrial')) {
     . (Join-Path $PSScriptRoot ("..\Modules\{0}.ps1" -f $module))
 }
 
@@ -54,6 +54,61 @@ try {
     $gpuFinding = $stutter.Resources[1]
     Assert-GamingTest ($null -eq $gpuFinding.DuringHitch -and $null -eq $gpuFinding.OtherSamples -and $gpuFinding.HitchSampleCount -eq 0 -and $gpuFinding.OtherSampleCount -eq 0) 'Unavailable GPU data must not be reported as zero.'
     Assert-GamingTest ($stutter.Timeline[0].DiskMiBPerSecond -eq 0 -and $null -eq $stutter.Timeline[1].DiskMiBPerSecond) 'The timeline must distinguish zero throughput from a missing counter.'
+    $clockedFrame = Measure-PCFixerFrameCsv -Path $csv -Format PresentMon -SwapChain '0xab' -IncludeFrameClock
+    $hitchEnd = $clockedFrame.LongFrames[0].Qpc
+    $clockedSamples = @(foreach ($offset in @(25, -10, -10, 150)) {
+        $readingTime = $hitchEnd - [long]($offset * $ticks / 1000.0)
+        $value = if ($offset -lt 40) { 98 } else { 15 }
+        [pscustomobject]@{
+            StartQpc = $hitchEnd - $ticks; EndQpc = $hitchEnd + $ticks
+            Gaming = [pscustomobject]@{ BusiestLogicalProcessorPercent = 10; GameGpu = $null }
+            AvailableRamMiB = 5000; DiskQueueLength = 0; DiskBytesPerSecond = $null
+            StutterCounters = [pscustomobject]@{
+                CpuPeakPercent = [pscustomobject]@{ StartQpc = $readingTime - [long]($ticks / 50); EndQpc = $readingTime; Value = $value }
+                GameGpuPercent = $null
+                AvailableRamMiB = $null
+                DiskQueueLength = [pscustomobject]@{ StartQpc = $readingTime; EndQpc = $readingTime; Value = 0 }
+                DiskMiBPerSecond = $null
+            }
+        }
+    })
+    $links = @(Get-PCFixerLongFrameContext $clockedFrame $clockedSamples)
+    $diagnosis = Get-PCFixerGameStutterDiagnosis -Frame $clockedFrame -Samples $clockedSamples -LongFrameContext $links
+    Assert-GamingTest (($diagnosis.LongFrames[0].SampleIndices -join ',') -eq '0,1,2' -and $diagnosis.Resources[0].HitchSampleCount -eq 2 -and
+        $diagnosis.Resources[0].DuringHitch -eq 98 -and $diagnosis.Resources[0].OtherSamples -eq 15 -and
+        $diagnosis.Resources[2].UnmatchedTimestampCount -eq 4) 'Overlapping windows ending after a hitch must match, with duplicates and untimed counters excluded.'
+
+    $hitchStart = $hitchEnd - [long]($ticks * 0.04)
+    $step = [long]($ticks / 100)
+    $boundarySamples = @(foreach ($case in @(
+        @{ Metric = 'CpuPeakPercent'; Start = $hitchStart - $step; End = $hitchStart; Value = 10 }
+        @{ Metric = 'CpuPeakPercent'; Start = $hitchStart; End = $hitchEnd; Value = 20 }
+        @{ Metric = 'CpuPeakPercent'; Start = $hitchEnd; End = $hitchEnd + $step; Value = 100 }
+        @{ Metric = 'AvailableRamMiB'; Start = $hitchStart; End = $hitchStart; Value = 4000 }
+        @{ Metric = 'AvailableRamMiB'; Start = $hitchEnd; End = $hitchEnd; Value = 5000 }
+    )) {
+        $sample = $clockedSamples[0].PSObject.Copy()
+        $counters = $sample.StutterCounters.PSObject.Copy()
+        $counters.CpuPeakPercent = $null
+        $counters.AvailableRamMiB = $null
+        $counters.DiskQueueLength = $null
+        $counters.($case.Metric) = [pscustomobject]@{ StartQpc = $case.Start; EndQpc = $case.End; Value = $case.Value }
+        $sample.StutterCounters = $counters
+        $sample
+    })
+    $links = @(Get-PCFixerLongFrameContext $clockedFrame $boundarySamples)
+    $boundary = Get-PCFixerGameStutterDiagnosis -Frame $clockedFrame -Samples $boundarySamples -LongFrameContext $links
+    Assert-GamingTest (($boundary.LongFrames[0].SampleIndices -join ',') -eq '1,4' -and
+        $boundary.Resources[0].DuringHitch -eq 20 -and $boundary.Resources[0].OtherSamples -eq 55 -and
+        $boundary.Resources[2].DuringHitch -eq 5000 -and $boundary.Resources[2].OtherSamples -eq 4000) 'Touching rate intervals must remain outside the hitch. Instant readings belong to the frame ending at their timestamp.'
+
+    $previousRaw = [pscustomobject]@{ Qpc = 10 * $ticks; SystemTime = 134407951991731768L; Raw = 2500000L }
+    $currentRaw = [pscustomobject]@{ Qpc = 11 * $ticks; SystemTime = 134407952001731768L; Raw = 5000000L }
+    $busy = Measure-PCFixerRawUsageWindow $currentRaw $previousRaw -IdleCounter
+    $active = Measure-PCFixerRawUsageWindow $currentRaw $previousRaw
+    Assert-GamingTest ($busy.Value -eq 75 -and $active.Value -eq 25 -and $active.StartQpc -eq $previousRaw.Qpc) 'CPU and GPU counters must apply their respective idle and active time formulas.'
+    $currentRaw.SystemTime += 5000000L
+    Assert-GamingTest ($null -eq (Measure-PCFixerRawUsageWindow $currentRaw $previousRaw)) 'A change in the system clock must invalidate the usage window.'
 
     & {
         $target = Get-Process -Id $PID
@@ -83,7 +138,7 @@ try {
             [pscustomobject]@{ Process = $child; Output = $task.Task; Errors = $task.Task }
         }
         function Get-PCFixerSystemPerformance {
-            param([switch]$Gaming,$TargetProcessId,$DurationSeconds,$Progress,$StopRequested)
+            param([switch]$Gaming,$TargetProcessId,$DurationSeconds,$Progress,$StopRequested,[switch]$StutterCounters)
             Assert-GamingTest ($null -ne $StopRequested -and (& $StopRequested)) 'Sampling must stop when the recording child finishes.'
             $now = [datetime]::UtcNow
             $sample = [pscustomobject]@{ StartQpc = $state.First; EndQpc = $state.First
