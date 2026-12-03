@@ -17,6 +17,16 @@ try {
     $bothChannels = Invoke-PCFixerVerificationChild -ScriptPath $fixture -TimeoutMilliseconds 15000
     $drained = $bothChannels.Status -eq 'Failed' -and $bothChannels.ExitCode -eq 7 -and $bothChannels.Output.Length -eq 131072
     Assert-VerificationTest $drained 'Concurrent stdout and stderr did not drain with the expected exit code.'
+    Assert-VerificationTest ($bothChannels.Detail.Length -le 2001 -and $bothChannels.Detail.StartsWith('bb')) 'Large stderr must be included in diagnostics with a bounded length.'
+
+    [IO.File]::WriteAllText($fixture, "throw 'Verification fixture failed'")
+    $failure = Invoke-PCFixerVerificationChild -ScriptPath $fixture -TimeoutMilliseconds 15000
+    Assert-VerificationTest ($failure.Status -eq 'Failed' -and $failure.ExitCode -eq 1 -and
+        $failure.Detail -match 'Verification fixture failed') 'A PowerShell error must remain visible in the failure detail.'
+
+    [IO.File]::WriteAllText($fixture, 'exit 7')
+    $noErrorText = Invoke-PCFixerVerificationChild -ScriptPath $fixture -TimeoutMilliseconds 15000
+    Assert-VerificationTest ($noErrorText.ExitCode -eq 7 -and $noErrorText.Detail) 'A silent failure must still have a diagnostic.'
 
     [IO.File]::WriteAllText($fixture, 'Start-Sleep -Seconds 20')
     $timeout = Invoke-PCFixerVerificationChild -ScriptPath $fixture -TimeoutMilliseconds 1500

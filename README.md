@@ -42,7 +42,7 @@ Açılış ekranında:
 
 Başlatıcı `RemoteSigned` politikasını yalnızca kendi PowerShell işleminde kullanır. Kurumsal yürütme politikaları önceliğini korur. Kuruluşunuz kod imzası gerektiriyorsa betikleri dağıtmadan önce imzalayın. [Windows PowerShell yürütme ilkeleri](https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_execution_policies?view=powershell-5.1)
 
-`pcfixer.cmd` standart oturumda açılırsa kendini **yönetici olarak yeniden başlatır** (UAC onayı ister, yeni pencere `cmd /k` ile açık kalır). `-Action QuickCheck`, `-Action IncidentTimeline`, `-Action Troubleshoot`, `-Action Verify`, `-Action Gaming`, `-Action GameBenchmark`, `-Action Compare` ve `-Action DisplayRefresh` komutları standart oturumda çalışır. Yükseltmeyi atlamak için `set PCFIXER_NO_ELEVATE=1` kullanın. Onay verilmezse program başlamaz. Yükseltilen pencerenin çıkış kodu çağırana iletilmez.
+`pcfixer.cmd` standart oturumda açılırsa kendini **yönetici olarak yeniden başlatır** (UAC onayı ister, yeni pencere `cmd /k` ile açık kalır). `-Action QuickCheck`, `-Action IncidentTimeline`, `-Action Troubleshoot`, `-Action Verify`, `-Action Gaming`, `-Action GameBenchmark`, `-Action Compare` ve `-Action DisplayRefresh` komutları standart oturumda çalışır. Yükseltmeyi atlamak için `set PCFIXER_NO_ELEVATE=1` kullanın. Onay verilmezse program başlamaz. Yükseltilen pencerenin çıkış kodu çağırana iletilmez. Yönetici CMD'de çalıştırılan bir Windows denetimi bulgu bildirirse PCFixer çıkış kodu 1 döndürür.
 
 **Hızlı kontrol** yerel sabit sürücülerin boş alanını, Defender ve güvenlik duvarı durumunu, Windows Update'in yeniden başlatma gereksinimini ve en yeni beş seçili sistem olayını gösterir.
 
@@ -356,7 +356,7 @@ PCFixer'ın sistem ayarlarına erişen yalnızca **iki yazma yolu** vardır: gü
 pcfixer.cmd -Action Verify -Json
 ```
 
-`Passed`: tüm test ve canlı denetimler geçti. `Partial`: testler geçti, bazı canlı sağlayıcılar eksik veri verdi. `Failed`: test veya rapor hatası, çıkış kodu 1. Alt işlemler zaman sınırıyla çalışır, testler geçici çalışma alanı kullanır. Rapor yalnızca komutun çalıştığı Windows sürümünü doğrular.
+`Passed`: tüm test ve canlı denetimler geçti. `Partial`: testler geçti, bazı canlı sağlayıcılar eksik veri verdi. `Failed`: test veya rapor hatası, çıkış kodu 1. Alt işlemler zaman sınırıyla çalışır, testler geçici çalışma alanı kullanır. Başarısız alt işlemin hata mesajı varsa `Detail` alanında en fazla 2000 karakteri gösterilir. Rapor yalnızca komutun çalıştığı Windows sürümünü doğrular.
 
 Test dosyalarını tek tek çalıştırmak için (Windows PowerShell 5.1):
 

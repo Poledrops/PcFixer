@@ -10,32 +10,37 @@ if not exist "%PCFIXER_PS%" (
 rem Yonetici olarak yeniden baslatma. Atlamak icin: set PCFIXER_NO_ELEVATE=1
 rem Verify standart oturum ister, bu yuzden yukseltilmez.
 if "%PCFIXER_NO_ELEVATE%"=="1" goto run
-if /i "%~1"=="-Action" if /i "%~2"=="Gaming" goto run
-if /i "%~1"=="-Action" if /i "%~2"=="DisplayRefresh" goto run
-if /i "%~1"=="-Action" if /i "%~2"=="QuickCheck" goto run
-if /i "%~1"=="-Action" if /i "%~2"=="IncidentTimeline" goto run
-if /i "%~1"=="-Action" if /i "%~2"=="Troubleshoot" goto run
-if /i "%~1"=="-Action" if /i "%~2"=="History" goto run
-if /i "%~1"=="-Action" if /i "%~2"=="GameBenchmark" goto run
-if /i "%~1"=="-Action" if /i "%~2"=="Compare" goto run
-echo %* | findstr /i /r /c:"-Action[ :=]*Verify" >nul && goto run
-"%SystemRoot%\System32\fltmc.exe" >nul 2>&1 && goto run
+if /i "%~1"=="--elevated" goto check_elevation
 
+rem Determine the route without changing the original arguments in %%*.
+set "PCFIXER_MAINTENANCE="
+set "PCFIXER_JSON="
+:scan_arguments
+if "%~1"=="" goto empty_argument
+for %%A in (Gaming DisplayRefresh QuickCheck IncidentTimeline Troubleshoot History GameBenchmark Compare Verify) do (
+    if /i "%~1"=="-Action" if /i "%~2"=="%%A" goto run_original
+    if /i "%~1"=="-Action:%%A" goto run_original
+)
+if /i "%~1"=="-Action" if /i "%~2"=="AutoMaintenance" set "PCFIXER_MAINTENANCE=1"
+if /i "%~1"=="-Action:AutoMaintenance" set "PCFIXER_MAINTENANCE=1"
+if /i "%~1"=="-Json" set "PCFIXER_JSON=1"
+shift /1
+goto scan_arguments
+
+:empty_argument
+if not "%1"=="" (
+    shift /1
+    goto scan_arguments
+)
+rem JSON maintenance stays attached to the calling console.
+if defined PCFIXER_MAINTENANCE if defined PCFIXER_JSON goto run_original
+
+:check_elevation
+"%SystemRoot%\System32\fltmc.exe" >nul 2>&1 && goto run
 if /i "%~1"=="--elevated" (
     >&2 echo Yonetici yetkisi alinamadi.
     exit /b 1
 )
-
-rem JSON maintenance stays attached to the calling console.
-set "PCFIXER_MAINTENANCE="
-set "PCFIXER_MAINTENANCE_JSON="
-:check_maintenance_json
-if "%~1"=="" goto elevate
-if /i "%~1"=="-Action" if /i "%~2"=="AutoMaintenance" set "PCFIXER_MAINTENANCE=1"
-if /i "%~1"=="-Json" set "PCFIXER_MAINTENANCE_JSON=1"
-if defined PCFIXER_MAINTENANCE if defined PCFIXER_MAINTENANCE_JSON goto run_original
-shift /1
-goto check_maintenance_json
 
 :elevate
 set "PCFIXER_SELF=%~f0"

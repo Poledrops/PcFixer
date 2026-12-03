@@ -37,7 +37,11 @@
             $exitCode = $process.ExitCode
             $output = $standardOutput.Result
             if ($exitCode -eq 0) { $state = 'Passed' }
-            else { $detail = 'Alt işlem sıfır dışı çıkış kodu döndürdü.' }
+            else {
+                $detail = $standardError.Result.Trim()
+                if (-not $detail) { $detail = 'Alt işlem sıfır dışı çıkış kodu döndürdü.' }
+                elseif ($detail.Length -gt 2000) { $detail = $detail.Substring(0, 2000) + '…' }
+            }
         }
     }
     catch {

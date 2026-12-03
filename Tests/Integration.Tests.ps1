@@ -36,6 +36,38 @@ try {
     Assert-PCFixerIntegration ($missing -eq $beforePath) 'A validated future capture path should be permitted before creation.'
     $help = & $launcher -Action Help
     Assert-PCFixerIntegration ($LASTEXITCODE -eq 0 -and ($help -join ' ') -match 'PCFixer') 'CMD launcher Help failed.'
+    $routingLauncher = Join-Path $directory 'routing.cmd'
+    $routingScript = Join-Path $directory 'PCFixer.ps1'
+    $artifacts += @($routingLauncher, $routingScript)
+    $launcherBody = [IO.File]::ReadAllText($launcher).Replace('"%SystemRoot%\System32\fltmc.exe" >nul 2>&1 && goto run', 'rem Test a standard session.')
+    $elevationStart = $launcherBody.IndexOf(':elevate' + [Environment]::NewLine, [StringComparison]::Ordinal)
+    if ($elevationStart -lt 0) { $elevationStart = $launcherBody.IndexOf(":elevate`n", [StringComparison]::Ordinal) }
+    $runStart = $launcherBody.IndexOf(':run' + [Environment]::NewLine, [StringComparison]::Ordinal)
+    if ($runStart -lt 0) { $runStart = $launcherBody.IndexOf(":run`n", [StringComparison]::Ordinal) }
+    Assert-PCFixerIntegration ($elevationStart -ge 0 -and $runStart -gt $elevationStart) 'Launcher fixture must replace the elevation branch.'
+    $launcherBody = $launcherBody.Substring(0, $elevationStart) + ":elevate`r`nexit /b 42`r`n`r`n" + $launcherBody.Substring($runStart)
+    Assert-PCFixerIntegration (-not $launcherBody.Contains('-Verb RunAs')) 'Launcher fixture must never request elevation.'
+    [IO.File]::WriteAllText($routingLauncher, $launcherBody)
+    [IO.File]::WriteAllText($routingScript, @'
+param([string]$Action, [switch]$Json, [string]$Path)
+[pscustomobject]@{ Action = $Action; Json = [bool]$Json; Path = $Path } | ConvertTo-Json -Compress
+'@)
+    $noElevationBefore = $env:PCFIXER_NO_ELEVATE
+    try {
+        $env:PCFIXER_NO_ELEVATE = $null
+        foreach ($action in @('GameBenchmark','Troubleshoot','Verify','AutoMaintenance')) {
+            $forwarded = & $routingLauncher -Json -Path 'capture with spaces.csv' -Action $action
+            Assert-PCFixerIntegration ($LASTEXITCODE -eq 0) "Launcher routed reordered $action arguments to elevation."
+            $forwarded = $forwarded | ConvertFrom-Json
+            Assert-PCFixerIntegration ($forwarded.Action -eq $action -and $forwarded.Json -and $forwarded.Path -eq 'capture with spaces.csv') 'Launcher must forward the original arguments.'
+        }
+        $forwarded = & $routingLauncher -Json '-Action:GameBenchmark'
+        Assert-PCFixerIntegration ($LASTEXITCODE -eq 0 -and ($forwarded | ConvertFrom-Json).Action -eq 'GameBenchmark') 'Colon syntax must take the same direct route.'
+        & $routingLauncher -Action Integrity
+        Assert-PCFixerIntegration ($LASTEXITCODE -eq 42) 'Integrity must still require administrator privileges.'
+    }
+    finally { $env:PCFIXER_NO_ELEVATE = $noElevationBefore }
+
     $rejectedPdf = & $launcher -Action AutoMaintenance -ReportPath (Join-Path $directory 'missing\report.pdf') -Json
     $reportExit = $LASTEXITCODE
     $rejectedReport = ($rejectedPdf -join [Environment]::NewLine) | ConvertFrom-Json
@@ -167,11 +199,34 @@ try {
     function Write-PCFixerProgress { param($Percent, $Stage) }
     function Invoke-PCFixerNative {
         param($Tool, $Arguments, $Stage)
-        [pscustomobject]@{ Tool = $Tool; Arguments = $Arguments; State = 'Clear' }
+        if ($Tool -eq 'sfc.exe' -and $script:fixtureSfcFinding) {
+            Get-PCFixerNativeCheckResult -Tool $Tool -Arguments $Arguments -Stage $Stage -ExitCode 0 -Output 'Windows Resource Protection found integrity violations.'
+        }
+        else { [pscustomobject]@{ Tool = $Tool; Arguments = $Arguments; State = 'Clear'; ExitCode = 0; Volume = $null; Status = 'Clear'; Detail = ''; NextStep = '' } }
     }
+    $script:fixtureSfcFinding = $false
     $integrity = @(Invoke-PCFixerSystemCheck -Check Integrity)
     $toolsAndFlags = ($integrity | ForEach-Object { '{0} {1}' -f $_.Tool, $_.Arguments }) -join '|'
     Assert-PCFixerIntegration ($toolsAndFlags -ceq 'dism.exe /English /Online /Cleanup-Image /ScanHealth|dism.exe /English /Online /Cleanup-Image /CheckHealth|sfc.exe /verifyonly') 'Unexpected Windows integrity dispatch.'
+
+    $entry = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $project 'PCFixer.ps1'), [ref]$null, [ref]$null)
+    $actionDefinition = $entry.Find({
+        param($node)
+        $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-PCFixerAction'
+    }, $true)
+    . ([scriptblock]::Create($actionDefinition.Extent.Text))
+    $Json = $false
+    $DriveLetter = ''
+    Invoke-PCFixerAction -Name Integrity -SelectedSymptom '' 6>$null
+
+    $script:fixtureSfcFinding = $true
+    $rejectedFinding = $false
+    try { Invoke-PCFixerAction -Name Integrity -SelectedSymptom '' 6>$null }
+    catch {
+        if ($_.Exception.Message -notlike '*Windows denetimi dikkat gerektiriyor*') { throw }
+        $rejectedFinding = $true
+    }
+    Assert-PCFixerIntegration $rejectedFinding 'A zero-exit SFC finding must fail the Integrity CLI action.'
 }
 finally {
     foreach ($artifact in $artifacts) { [IO.File]::Delete($artifact) }

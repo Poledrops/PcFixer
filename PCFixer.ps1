@@ -396,7 +396,7 @@ function Invoke-PCFixerAction {
             if ($DriveLetter) { $argsForCheck.DriveLetter = $DriveLetter }
             $scans = @(Invoke-PCFixerSystemCheck @argsForCheck)
             $scans | Format-Table -Property Tool,Volume,ExitCode,Status,Detail,NextStep -Wrap -AutoSize | Out-Host
-            if (@($scans | Where-Object { $_.ExitCode -ne 0 -or $_.State -eq 'Error' }).Count -gt 0) {
+            if (@($scans | Where-Object { $_.ExitCode -ne 0 -or $_.State -in @('Finding','Error') }).Count -gt 0) {
                 throw 'En az bir Windows denetimi dikkat gerektiriyor. Araç sonuçlarını inceleyin.'
             }
         }
