@@ -63,37 +63,77 @@ function Write-PCFixerGameStutterReport {
     $stutter.Resources | Select-Object @{n='Kaynak';e={$_.Resource}}, @{n='Takılma ort.';e={$_.DuringHitch}}, @{n='Diğer örneklerin ort.';e={$_.OtherSamples}}, @{n='Gözlem';e={$_.State}} | Format-Table -Wrap -AutoSize | Out-Host
     Write-Host $stutter.TimingDetail
     foreach ($finding in $stutter.Resources | Where-Object NextStep) { Write-Host $finding.NextStep }
+    if ($Benchmark.PSObject.Properties['PresentationFindings']) {
+        foreach ($finding in $Benchmark.PresentationFindings) { Write-Host ('{0} {1}' -f $finding.Evidence, $finding.Review) }
+    }
     Write-Host $stutter.NextStep
     Write-Host ('Kare kaydı | {0}' -f $FramePath)
+}
+
+function Get-PCFixerBootEventData {
+    param([string]$IdFilter, [int]$Days, [int]$Maximum)
+
+    # FilterXPath reports access denial. FilterHashtable hides it as "no matching events".
+    $since = [datetime]::UtcNow.AddDays(-$Days).ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
+    $query = "*[System[($IdFilter) and TimeCreated[@SystemTime>='$since']]]"
+    $events = [Collections.Generic.List[object]]::new()
+    $state = 'Available'
+    try {
+        Get-WinEvent -LogName 'Microsoft-Windows-Diagnostics-Performance/Operational' -FilterXPath $query -MaxEvents $Maximum -ErrorAction Stop | ForEach-Object {
+            try {
+                $record = [xml]$_.ToXml()
+                $data = @{}
+                foreach ($node in $record.SelectNodes("//*[local-name()='Data']")) { $data[$node.GetAttribute('Name')] = $node.InnerText }
+                $id = $record.SelectSingleNode("//*[local-name()='EventID']")
+                $events.Add([pscustomobject]@{ Id = $(if ($id) { [int]$id.InnerText }); TimeCreated = $_.TimeCreated; Data = $data })
+            }
+            finally { $_.Dispose() }
+        }
+    }
+    catch {
+        if (($_.FullyQualifiedErrorId -split ',')[0] -ne 'NoMatchingEventsFound') {
+            $state = if ($_.Exception -is [UnauthorizedAccessException]) { 'RequiresAdministrator' } else { 'Unavailable' }
+        }
+    }
+    [pscustomobject]@{ State = $state; Events = $events.ToArray() }
 }
 
 function Get-PCFixerRecentBootTimes {
     param([int]$Days)
 
-    $filter = @{
-        LogName = 'Microsoft-Windows-Diagnostics-Performance/Operational'
-        Id = 100
-        StartTime = (Get-Date).AddDays(-$Days)
-    }
-    $events = [Collections.Generic.List[object]]::new()
-    $available = $true
-    try {
-        Get-WinEvent -FilterHashtable $filter -MaxEvents 5 -ErrorAction Stop | ForEach-Object {
-            try {
-                $record = [xml]$_.ToXml()
-                $bootTime = $record.SelectSingleNode("//*[local-name()='Data' and @Name='BootTime']")
-                $milliseconds = 0L
-                if ($bootTime -and $_.TimeCreated -and [long]::TryParse($bootTime.InnerText, [ref]$milliseconds) -and $milliseconds -gt 0) {
-                    $events.Add([pscustomobject]@{
-                        TimeUtc = $_.TimeCreated.ToUniversalTime().ToString('o'); BootMilliseconds = $milliseconds
-                    })
-                }
-            }
-            finally { $_.Dispose() }
+    $source = Get-PCFixerBootEventData -IdFilter 'EventID=100' -Days $Days -Maximum 5
+    $boots = @(foreach ($event in $source.Events) {
+        $milliseconds = 0L
+        if ($event.TimeCreated -and [long]::TryParse([string]$event.Data['BootTime'], [ref]$milliseconds) -and $milliseconds -gt 0) {
+            [pscustomobject]@{ TimeUtc = $event.TimeCreated.ToUniversalTime().ToString('o'); BootMilliseconds = $milliseconds }
         }
-    }
-    catch { $available = (($_.FullyQualifiedErrorId -split ',')[0] -eq 'NoMatchingEventsFound') }
-    [pscustomobject]@{ Available = $available; Recent = $events.ToArray() }
+    })
+    [pscustomobject]@{ Available = ($source.State -eq 'Available'); State = $source.State; Recent = $boots }
+}
+
+function Get-PCFixerBootDegradations {
+    param([int]$Days)
+
+    # 101 application, 102 driver, 103 service. Windows records the measured delay in milliseconds.
+    $kinds = @{ 101 = 'Uygulama'; 102 = 'Sürücü'; 103 = 'Hizmet' }
+    $source = Get-PCFixerBootEventData -IdFilter 'EventID=101 or EventID=102 or EventID=103' -Days $Days -Maximum 100
+    $rows = @(foreach ($event in $source.Events) {
+        $delay = 0L
+        if (-not $kinds.ContainsKey([int]$event.Id) -or
+            -not [long]::TryParse([string]$event.Data['DegradationTime'], [ref]$delay) -or $delay -le 0) { continue }
+        $name = [string]$event.Data['FriendlyName']
+        if ([string]::IsNullOrWhiteSpace($name)) { $name = [string]$event.Data['Name'] }
+        # Keep only the leaf so reports do not carry user profile paths.
+        $name = Get-PCFixerDisplayText (($name -split '[\\/]')[-1])
+        if ($name) { [pscustomobject]@{ Kind = $kinds[[int]$event.Id]; Name = $name; DelayMilliseconds = $delay } }
+    })
+    $slow = @($rows | Group-Object Kind,Name | ForEach-Object {
+        [pscustomobject]@{
+            Kind = $_.Group[0].Kind; Name = $_.Group[0].Name; Occurrences = $_.Count
+            MaximumDelayMilliseconds = ($_.Group | Measure-Object DelayMilliseconds -Maximum).Maximum
+        }
+    } | Sort-Object MaximumDelayMilliseconds -Descending | Select-Object -First 5)
+    [pscustomobject]@{ State = $source.State; Items = $slow }
 }
 
 function Get-PCFixerTroubleshootReport {
@@ -110,6 +150,7 @@ function Get-PCFixerTroubleshootReport {
             $boot = Get-PCFixerRecentBootTimes -Days $Days
             [pscustomobject]@{
                 Symptom = $Symptom; Days = $Days; Boot = $boot
+                SlowComponents = Get-PCFixerBootDegradations -Days $Days
                 Startup = ($startup | Select-Object StartupInventoryAvailable,StartupEntryCount,StartupInventoryScope,ServicesAvailable,AutoStartServiceCount)
                 NextStep = 'Görev Yöneticisi > Başlangıç uygulamaları > Başlangıç etkisi sütununu inceleyin.'
             }
@@ -155,7 +196,14 @@ function Write-PCFixerTroubleshootReport {
                 }
             }
             elseif ($Report.Boot.Available) { Write-Host ('Son {0} gün için açılış süresi bulunamadı.' -f $Report.Days) }
+            elseif ($Report.Boot.State -eq 'RequiresAdministrator') { Write-Host 'Açılış sürelerini okumak için yönetici CMD gerekir.' -ForegroundColor Yellow }
             else { Write-Host 'Windows açılış günlüğü okunamadı.' -ForegroundColor Yellow }
+            if ($Report.SlowComponents.Items.Count) {
+                Write-Host 'Windows ölçümüne göre açılışı geciktirenler' -ForegroundColor Cyan
+                foreach ($item in $Report.SlowComponents.Items) {
+                    Write-Host ('{0} | {1} | en fazla {2:N1} sn gecikme | {3} kayıt' -f $item.Kind, $item.Name, ($item.MaximumDelayMilliseconds / 1000), $item.Occurrences)
+                }
+            }
             if ($Report.Startup.StartupInventoryAvailable) {
                 Write-Host ('Windows başlangıç envanteri | {0} kayıt' -f $Report.Startup.StartupEntryCount)
             }

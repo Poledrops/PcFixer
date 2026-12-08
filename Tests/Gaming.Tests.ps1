@@ -10,6 +10,25 @@ function Assert-GamingTest {
     if (-not $Condition) { throw $Message }
 }
 
+$parsed = ConvertFrom-PCFixerDirectXSettings 'SwapEffectUpgradeEnable=1;VRROptimizeEnable=0;AutoHDREnable=7;Other=1;'
+Assert-GamingTest ($parsed.SwapEffectUpgradeEnable -eq $true -and $parsed.VRROptimizeEnable -eq $false -and $null -eq $parsed.AutoHDREnable) 'Only known 0/1 graphics switches may be parsed.'
+Assert-GamingTest ($null -eq (ConvertFrom-PCFixerDirectXSettings $null).SwapEffectUpgradeEnable) 'A missing graphics value must stay unknown.'
+
+$on = [pscustomobject]@{ State = 'ObservedValue'; RegistryValue = 1 }
+$off = [pscustomobject]@{ State = 'ObservedValue'; RegistryValue = 0 }
+$absent = [pscustomobject]@{ State = 'NoExplicitValue'; RegistryValue = $null }
+$findings = @(Get-PCFixerGamingFindings -WindowsBuild 26100 -GameMode $off -BackgroundRecording $on -DirectX ([pscustomobject]@{ WindowedGameOptimizations = $false }) -PowerMode 'BestEfficiency')
+Assert-GamingTest ($findings.Count -eq 4) 'Each observed setting must produce one finding.'
+$findings = @(Get-PCFixerGamingFindings -WindowsBuild 19045 -GameMode $absent -BackgroundRecording $off -DirectX ([pscustomobject]@{ WindowedGameOptimizations = $false }) -PowerMode 'Unavailable')
+Assert-GamingTest ($findings.Count -eq 0) 'Defaults, unknown values and Windows 11 settings on Windows 10 must stay silent.'
+Assert-GamingTest ((Get-PCFixerPowerMode -WindowsBuild 19045 -PowerLineStatus 'Online') -eq 'Unavailable') 'Power mode is read only on Windows 11.'
+
+$blt = [pscustomobject]@{ PresentModes = @([pscustomobject]@{ Mode = 'Composed: Copy with GPU GDI'; Count = 90 }, [pscustomobject]@{ Mode = 'Composed: Flip'; Count = 10 }) }
+$flip = [pscustomobject]@{ PresentModes = @([pscustomobject]@{ Mode = 'Hardware: Independent Flip'; Count = 100 }) }
+Assert-GamingTest (@(Get-PCFixerPresentModeFindings $blt 26100).Count -eq 1 -and @(Get-PCFixerPresentModeFindings $flip 26100).Count -eq 0) 'Only a mostly copied presentation path may be flagged.'
+Assert-GamingTest (@(Get-PCFixerPresentModeFindings $blt 26100 $true)[0].Review -match 'zaten') 'An enabled switch must not be suggested again.'
+Assert-GamingTest (@(Get-PCFixerPresentModeFindings ([pscustomobject]@{ PresentModes = @() }) 26100).Count -eq 0) 'Captures without presentation data must stay silent.'
+
 $directory = Join-Path $PSScriptRoot ('gaming-fixture-' + [guid]::NewGuid().ToString('N'))
 $null = [IO.Directory]::CreateDirectory($directory)
 $csv = Join-Path $directory 'frames.csv'

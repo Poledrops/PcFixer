@@ -40,6 +40,28 @@ namespace PCFixer
         [return: MarshalAs(UnmanagedType.Bool)]
         private delegate bool SupportsOverlays(IntPtr output);
 
+        [DllImport("powrprof.dll", ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint PowerGetUserConfiguredACPowerMode(out Guid mode);
+
+        [DllImport("powrprof.dll", ExactSpelling = true)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        private static extern uint PowerGetUserConfiguredDCPowerMode(out Guid mode);
+
+        // Read only. The exports exist on Windows 11. Older builds return null.
+        public static Guid? ProbePowerMode(bool onBattery)
+        {
+            try
+            {
+                Guid mode;
+                uint status = onBattery ? PowerGetUserConfiguredDCPowerMode(out mode) : PowerGetUserConfiguredACPowerMode(out mode);
+                if (status != 0)
+                    return null;
+                return mode;
+            }
+            catch (EntryPointNotFoundException) { return null; }
+        }
+
         public static bool? ProbeTearingSupport()
         {
             IntPtr factory;

@@ -147,6 +147,26 @@ Assert-AssessmentValue 'Name[31m' (Get-PCFixerDisplayText ("Name{0}[31m" -f [cha
     Assert-AssessmentValue $false (($startup | ConvertTo-Json -Depth 4) -match 'PRIVATE') 'Startup command, user and other service names stay out of the report'
 }
 
+function Get-AssessmentRamEvidence {
+    param([object[]]$Modules, [string]$FormFactor)
+    $hardware = [pscustomobject]@{ GraphicsAdapters = @(); Power = [pscustomobject]@{ ActiveSchemeType = 'Balanced'; PowerLineStatus = 'Online' }
+        FormFactor = $FormFactor; AutomaticPageFile = $true; MemoryModules = $Modules }
+    @(Get-PCFixerRecommendations -Compatibility ([pscustomobject]@{ WindowsFamily = 'Windows 10' }) -Hardware $hardware `
+        -Memory ([pscustomobject]@{ PressureHint = 'NoThresholdBreached'; CommittedPercent = 20 }) -Disk ([pscustomobject]@{ Volumes = @() }) `
+        -Network ([pscustomobject]@{ Adapters = @() }) -Startup ([pscustomobject]@{ StartupEntryCount = 0; CoreServices = @() }) |
+        Where-Object Section -eq 'RAM')
+}
+$rated = [pscustomobject]@{ RatedSpeed = 6000; ConfiguredSpeed = 6000 }
+$slow = [pscustomobject]@{ RatedSpeed = 6000; ConfiguredSpeed = 4800 }
+$unknownSpeed = [pscustomobject]@{ RatedSpeed = $null; ConfiguredSpeed = 4800 }
+Assert-AssessmentValue 0 @(Get-AssessmentRamEvidence @($rated, $rated) 'Desktop').Count 'Memory at its rated speed is not flagged'
+Assert-AssessmentValue 1 @(Get-AssessmentRamEvidence @($slow, $slow) 'Desktop').Count 'Memory below its rated speed is reported once'
+Assert-AssessmentValue 0 @(Get-AssessmentRamEvidence @($unknownSpeed, $unknownSpeed) 'Desktop').Count 'Unknown rated speed is not guessed'
+$halved = [pscustomobject]@{ RatedSpeed = 3200; ConfiguredSpeed = 1600 }
+Assert-AssessmentValue 0 @(Get-AssessmentRamEvidence @($halved, $halved) 'Desktop').Count 'A clock reported as half the transfer rate is not flagged'
+Assert-AssessmentValue 1 @(Get-AssessmentRamEvidence @($rated) 'Desktop').Count 'A single desktop module prompts a channel check'
+Assert-AssessmentValue 0 @(Get-AssessmentRamEvidence @($rated) 'Mobile').Count 'Mobile memory layouts are not inferred from the module count'
+
 $network = Get-PCFixerNetworkAssessment
 Assert-AssessmentValue $false $network.GatewayProbeRequested 'Network analysis defaults to no packets'
 Assert-AssessmentValue 0 $network.GatewayProbesCompleted 'No gateway probes occur by default'

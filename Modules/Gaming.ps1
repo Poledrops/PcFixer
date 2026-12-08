@@ -74,6 +74,123 @@ function Get-PCFixerGamingPreference {
     }
 }
 
+function ConvertFrom-PCFixerDirectXSettings {
+    param([AllowNull()][AllowEmptyString()][string]$Value)
+
+    # Windows Settings stores the global graphics switches as "Name=0;Name=1;".
+    $result = [ordered]@{ SwapEffectUpgradeEnable = $null; VRROptimizeEnable = $null; AutoHDREnable = $null }
+    foreach ($entry in ([string]$Value -split ';')) {
+        if ($entry -match '\A(SwapEffectUpgradeEnable|VRROptimizeEnable|AutoHDREnable)=([01])\z') {
+            $result[$Matches[1]] = $Matches[2] -eq '1'
+        }
+    }
+    [pscustomobject]$result
+}
+
+function Get-PCFixerDirectXPreference {
+    $key = $null
+    $value = $null
+    $state = 'NoExplicitValue'
+    try {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\DirectX\UserGpuPreferences', $false)
+        if ($key -and $key.GetValueNames() -contains 'DirectXUserGlobalSettings') {
+            if ($key.GetValueKind('DirectXUserGlobalSettings') -eq [Microsoft.Win32.RegistryValueKind]::String) {
+                $value = [string]$key.GetValue('DirectXUserGlobalSettings')
+                $state = 'ObservedValue'
+            }
+            else { $state = 'UnexpectedType' }
+        }
+    }
+    catch { $state = 'Unavailable' }
+    finally { if ($key) { $key.Dispose() } }
+    $settings = ConvertFrom-PCFixerDirectXSettings $value
+    [pscustomobject]@{
+        State = $state
+        WindowedGameOptimizations = $settings.SwapEffectUpgradeEnable
+        VariableRefreshOptimization = $settings.VRROptimizeEnable
+        AutoHdr = $settings.AutoHDREnable
+    }
+}
+
+function Get-PCFixerVirtualizationSecurity {
+    $query = Invoke-PCFixerReadQuery {
+        Get-CimInstance -Namespace root/Microsoft/Windows/DeviceGuard -ClassName Win32_DeviceGuard -OperationTimeoutSec 5 -ErrorAction Stop
+    }
+    $vbsRunning = $null
+    $memoryIntegrity = $null
+    if ($query.Available -and $query.Items.Count -eq 1) {
+        $vbsRunning = $query.Items[0].VirtualizationBasedSecurityStatus -eq 2
+        $memoryIntegrity = @($query.Items[0].SecurityServicesRunning) -contains 2
+    }
+    [pscustomobject]@{
+        State = $(if ($null -ne $vbsRunning) { 'Observed' } else { 'Unavailable' })
+        VbsRunning = $vbsRunning
+        MemoryIntegrityRunning = $memoryIntegrity
+    }
+}
+
+function Get-PCFixerPowerMode {
+    param([int]$WindowsBuild, [string]$PowerLineStatus)
+
+    if ($WindowsBuild -lt 22000) { return 'Unavailable' }
+    try {
+        if (-not ('PCFixer.GamingGraphics' -as [type])) {
+            Add-Type -Path (Join-Path (Split-Path -Parent $PSScriptRoot) 'Native\GamingGraphics.cs') -ErrorAction Stop
+        }
+        $mode = [PCFixer.GamingGraphics]::ProbePowerMode($PowerLineStatus -eq 'Offline')
+        switch ([string]$mode) {
+            '961cc777-2547-4f9d-8174-7d86181b8a7a' { 'BestEfficiency' }
+            '00000000-0000-0000-0000-000000000000' { 'Balanced' }
+            'ded574b5-45a0-4f42-8737-46345c09c238' { 'BestPerformance' }
+            default { 'Unavailable' }
+        }
+    }
+    catch { 'Unavailable' }
+}
+
+function Get-PCFixerGamingFindings {
+    param([int]$WindowsBuild, $GameMode, $BackgroundRecording, $DirectX, [string]$PowerMode)
+
+    if ($GameMode -and $GameMode.State -eq 'ObservedValue' -and $GameMode.RegistryValue -eq 0) {
+        [pscustomobject]@{ Section = 'Oyun'; Evidence = 'Oyun Modu bu kullanıcı için kapalı.'
+            Review = 'Ayarlar > Oyun > Oyun Modu bölümünden açıp aynı oyun sahnesini önce ve sonra ölçün. Aynı anahtarla geri kapatılır.' }
+    }
+    if ($BackgroundRecording -and $BackgroundRecording.State -eq 'ObservedValue' -and $BackgroundRecording.RegistryValue -eq 1) {
+        [pscustomobject]@{ Section = 'Oyun'; Evidence = 'Arka planda oyun kaydı açık. Kayıt tuşuna basılmasa da görüntü kodlanır.'
+            Review = 'Geçmiş anları kaydetmeye ihtiyacınız yoksa Ayarlar > Oyun > Yakalamalar bölümünden kapatıp kare sürelerini karşılaştırın. Etki donanıma göre değişir.' }
+    }
+    if ($WindowsBuild -ge 22000 -and $DirectX -and $DirectX.WindowedGameOptimizations -eq $false) {
+        [pscustomobject]@{ Section = 'GPU'; Evidence = 'Pencereli oyun iyileştirmeleri kapalı.'
+            Review = 'DirectX 10/11 oyununu pencereli veya kenarlıksız oynuyorsanız Ayarlar > Sistem > Ekran > Grafik bölümünden açıp gecikmeyi ve kare sürelerini ölçün.' }
+    }
+    if ($PowerMode -eq 'BestEfficiency') {
+        [pscustomobject]@{ Section = 'CPU/GPU'; Evidence = 'Windows güç modu en iyi güç verimliliğine ayarlı.'
+            Review = 'Ayarlar > Sistem > Güç bölümünde Dengeli veya En iyi performans modunu aynı oyun sahnesiyle karşılaştırın.' }
+    }
+}
+
+function Get-PCFixerPresentModeFindings {
+    param($Frame, [int]$WindowsBuild, [AllowNull()]$WindowedOptimizations)
+
+    if (-not $Frame.PSObject.Properties['PresentModes']) { return }
+    $total = 0
+    $copied = 0
+    foreach ($mode in @($Frame.PresentModes | Where-Object { $null -ne $_ })) {
+        $total += $mode.Count
+        # PresentMon names for the copy (blt) presentation paths.
+        if ($mode.Mode -in @('Composed: Copy with GPU GDI','Composed: Copy with CPU GDI')) { $copied += $mode.Count }
+    }
+    if ($total -eq 0 -or $copied * 2 -le $total) { return }
+    $review = if ($WindowsBuild -ge 22000 -and $WindowedOptimizations -eq $true) {
+        'Pencereli oyun iyileştirmeleri zaten açık. Oyunun grafik API sürümünü ve uygulamaya özel Grafik seçeneğini kontrol edin veya tam ekran seçeneğiyle aynı sahneyi yeniden kaydedin.'
+    } elseif ($WindowsBuild -ge 22000) {
+        'Oyun DirectX 10/11 ise Ayarlar > Sistem > Ekran > Grafik bölümünde Pencereli oyun iyileştirmelerini açıp aynı sahneyi yeniden kaydedin.'
+    } else { 'Oyunun tam ekran seçeneğini açıp aynı sahneyi yeniden kaydedin.' }
+    [pscustomobject]@{ Section = 'Görüntüleme'
+        Evidence = ('Karelerin %{0:N0} kadarı kopyalamalı (blt) pencere yoluyla sunuldu.' -f (100.0 * $copied / $total))
+        Review = $review }
+}
+
 function Get-PCFixerGamingEvents {
     param([ValidateRange(1,30)][int]$Days = 7, [datetime]$Since = [datetime]::Now.AddDays(-$Days), [datetime]$Until)
     $events = @(
@@ -254,10 +371,22 @@ function Get-PCFixerGamingAudit {
             } }
     }
     if (-not $Reliability) { $Reliability = Get-PCFixerReliabilityAudit -Days $EventDays }
+    $gameMode = Get-PCFixerGamingPreference -Hive CurrentUser -SubKey 'Software\Microsoft\GameBar' -Name 'AutoGameModeEnabled'
+    $recording = Get-PCFixerGamingPreference -Hive CurrentUser -SubKey 'Software\Microsoft\Windows\CurrentVersion\GameDVR' -Name 'HistoricalCaptureEnabled'
+    $directX = Get-PCFixerDirectXPreference
+    $security = Get-PCFixerVirtualizationSecurity
+    $powerMode = Get-PCFixerPowerMode -WindowsBuild $Compatibility.BuildNumber -PowerLineStatus $Profile.Hardware.Power.PowerLineStatus
     [pscustomobject]@{
         Graphics = Get-PCFixerGamingGraphics -IsAdministrator $Compatibility.IsAdministrator -WindowsBuild $Compatibility.BuildNumber
         DisplayRefresh = @(Get-PCFixerDisplayRefresh)
-        GameModePreference = Get-PCFixerGamingPreference -Hive CurrentUser -SubKey 'Software\Microsoft\GameBar' -Name 'AutoGameModeEnabled'
+        GameModePreference = $gameMode
+        BackgroundRecordingPreference = $recording
+        DirectXPreference = $directX
+        # Elevated sessions may run under another account, whose preferences differ from the player's.
+        UserPreferenceScope = $(if ($Compatibility.IsAdministrator) { 'ElevatedAccount' } else { 'CurrentUser' })
+        VirtualizationSecurity = $security
+        PowerMode = $powerMode
+        OptimizationFindings = @(Get-PCFixerGamingFindings -WindowsBuild $Compatibility.BuildNumber -GameMode $gameMode -BackgroundRecording $recording -DirectX $directX -PowerMode $powerMode)
         Power = $Profile.Hardware.Power
         PageFile = [pscustomobject]@{ AutomaticallyManaged = $Profile.Hardware.AutomaticPageFile; SourceAvailable = $pageFiles.Available; UsageMiB = $pageFiles.Items }
         Thermal = Get-PCFixerGamingThermal
@@ -287,13 +416,17 @@ function Write-PCFixerGamingAudit {
     $Gaming.OtherCpuProcesses | Format-Table Name,ProcessId,CpuMachinePercent -AutoSize | Out-Host
     Write-Host 'En fazla G/Ç yapan işlemler' -ForegroundColor Cyan
     $Gaming.OtherIoProcesses | Format-Table Name,ProcessId,IoBytesPerSecond -AutoSize | Out-Host
-    Write-PCFixerReport ($Gaming | Select-Object -ExcludeProperty Summary,OtherCpuProcesses,OtherIoProcesses,DisplayRefresh -Property *)
+    Write-PCFixerReport ($Gaming | Select-Object -ExcludeProperty Summary,OtherCpuProcesses,OtherIoProcesses,DisplayRefresh,OptimizationFindings -Property *)
     Write-PCFixerReport $Gaming.Graphics.Direct3DDefaultAdapter
     Write-PCFixerReport $Gaming.Graphics.Vulkan
     Write-PCFixerReport @($Gaming.Graphics.DxgiOverlayOutputs)
     Write-PCFixerReport @($Gaming.Graphics.HagsAdapters)
     Write-PCFixerReport @($Gaming.Thermal.NvidiaGpu)
     if ($Gaming.PSObject.Properties['DisplayRefresh']) { Write-PCFixerDisplayScreens $Gaming.DisplayRefresh }
+    if ($Gaming.PSObject.Properties['OptimizationFindings'] -and @($Gaming.OptimizationFindings).Count) {
+        Write-Host 'Ölçerek denenebilecek ayarlar' -ForegroundColor Cyan
+        $Gaming.OptimizationFindings | Format-List Section,Evidence,Review | Out-Host
+    }
     Write-Host 'FPS ve oyuna özgü gecikme için GameBenchmark kullanın. DPC/ISR sayaçları CPU zamanını gösterir.'
 }
 
@@ -665,9 +798,10 @@ function Invoke-PCFixerGamingBenchmark {
         $samples = @($live.Samples | Where-Object { $_.StartQpc -ge $frames.FirstPresentQpc -and $_.EndQpc -le $frames.LastPresentQpc })
         if ($samples.Count -lt 2) { throw 'Kare kaydıyla eşleşen en az iki tamamlanmış sayaç örneği gerekir.' }
         $endThermal = Get-PCFixerGamingThermal
+        $windowsBuild = (Get-PCFixerCompatibility).BuildNumber
         $benchmark = [pscustomobject]@{
             Schema = 'PCFixer.GameBenchmark.1'
-            WindowsBuild = (Get-PCFixerCompatibility).BuildNumber
+            WindowsBuild = $windowsBuild
             StartedUtc = $live.StartedUtc.ToString('o')
             FinishedUtc = $live.FinishedUtc.ToString('o')
             StartPower = $initialPower
@@ -685,6 +819,7 @@ function Invoke-PCFixerGamingBenchmark {
             StabilityEvents = @(Get-PCFixerGamingEvents -Since $live.StartedUtc -Until $live.FinishedUtc)
             LongFrameContext = @(Get-PCFixerLongFrameContext $frames $samples)
             ExternalMeasurements = @(if ($MeasurementsPath) { Read-PCFixerGameMeasurements $MeasurementsPath })
+            PresentationFindings = @(Get-PCFixerPresentModeFindings -Frame $frames -WindowsBuild $windowsBuild -WindowedOptimizations (Get-PCFixerDirectXPreference).WindowedGameOptimizations)
         }
         if ($DiagnoseStutter) {
             $stutterSamples = @($live.Samples | Where-Object { $_.EndQpc -ge $frames.FirstPresentQpc -and $_.StartQpc -le $frames.LastPresentQpc })

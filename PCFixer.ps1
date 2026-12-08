@@ -327,6 +327,7 @@ function Invoke-PCFixerAction {
                 $benchmark.ResourceSignals | Format-Table -AutoSize | Out-Host
                 $benchmark.LongFrameContext | Select-Object OffsetSeconds,FrameTimeMs,SampleRelation | Format-Table -AutoSize | Out-Host
                 $benchmark.ExternalMeasurements | Format-Table -AutoSize | Out-Host
+                $benchmark.PresentationFindings | Format-List Section,Evidence,Review | Out-Host
                 Write-Host 'Sayaç ve sıcaklık ayrıntılarını JSON raporunda inceleyebilirsiniz.'
             }
         }

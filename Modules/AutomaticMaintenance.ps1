@@ -270,7 +270,10 @@ function Invoke-PCFixerAutomaticMaintenance {
         Failed = @($results | Where-Object Durum -eq 'Hata').Count -gt 0
         Results = $results
         NativeChecks = $state.NativeChecks.ToArray()
-        Recommendations = $(if ($null -ne $state.Profile) { $state.Profile.Recommendations })
+        Recommendations = @(
+            if ($null -ne $state.Profile) { $state.Profile.Recommendations }
+            if ($null -ne $state.Gaming -and $state.Gaming.PSObject.Properties['OptimizationFindings']) { $state.Gaming.OptimizationFindings }
+        )
         Findings = $(if ($null -ne $state.Health) { $state.Health.Findings })
         DriverFindings = $(if ($null -ne $state.Drivers) { $state.Drivers.Findings })
         Context = [pscustomobject]@{

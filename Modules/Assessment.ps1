@@ -677,6 +677,14 @@ function Get-PCFixerRecommendations {
     if ($Memory.PressureHint -eq 'InvestigateUnderLoad') {
         [pscustomobject]@{ Section = 'RAM'; Evidence = 'Kullanılabilir RAM oranı %10 eşiğinin altında veya anlık bellek taahhüdü en az %90.'; Review = 'Aynı oyun yükünde tekrar ölçün ve Görev Yöneticisi üzerinden yalnızca tanıdığınız, kullanmadığınız uygulamaları normal şekilde kapatmanın etkisini sınayın.' }
     }
+    $modules = @(if ($Hardware.PSObject.Properties['MemoryModules']) { $Hardware.MemoryModules })
+    $slower = @($modules | Where-Object { $_.RatedSpeed -gt 0 -and $_.ConfiguredSpeed -gt 0 -and $_.ConfiguredSpeed -lt $_.RatedSpeed -and 2 * $_.ConfiguredSpeed -ne $_.RatedSpeed })
+    if ($slower.Count) {
+        [pscustomobject]@{ Section = 'RAM'; Evidence = ('Bellek {0} MT/s hızında çalışıyor. Modülün bildirdiği hız {1} MT/s.' -f $slower[0].ConfiguredSpeed, $slower[0].RatedSpeed); Review = 'Anakart ve işlemcinin desteklediği hızı doğrulayın. Destekleniyorsa BIOS XMP veya EXPO profilini bellek testi ve oyun ölçümüyle sınayın. Kararsızlıkta varsayılan ayara dönün.' }
+    }
+    if ($modules.Count -eq 1 -and $Hardware.FormFactor -eq 'Desktop') {
+        [pscustomobject]@{ Section = 'RAM'; Evidence = 'Tek bellek modülü bildirildi.'; Review = 'Anakart kılavuzundan kanal yapısını kontrol edin. Çift kanal, işlemciye bağlı oyunlarda kare sürelerini iyileştirebilir.' }
+    }
     if ($null -ne $Hardware.AutomaticPageFile -and -not $Hardware.AutomaticPageFile -and $Memory.CommittedPercent -ge 90) {
         [pscustomobject]@{ Section = 'RAM'; Evidence = 'Sayfalama dosyası elle yapılandırılmış ve anlık bellek taahhüdü yüksek.'; Review = 'Windows sanal bellek yapılandırmasını ve sistem biriminin boş alanını inceleyin.' }
     }

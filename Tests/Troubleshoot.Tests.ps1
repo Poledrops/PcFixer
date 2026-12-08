@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 
 $project = Split-Path -Parent $PSScriptRoot
+. (Join-Path $project 'Modules\Assessment.ps1')
 . (Join-Path $project 'Modules\DiskUsage.ps1')
 . (Join-Path $project 'Modules\Troubleshoot.ps1')
 Add-Type -Path (Join-Path $project 'Native\DiskUsage.cs')
@@ -148,15 +149,31 @@ try {
     [IO.File]::WriteAllText($snapshotPath, '{broken')
     Assert-Troubleshoot ($null -eq (Read-PCFixerDiskUsageSnapshot -Path $snapshotPath -VolumeId 'fixture-volume')) 'Malformed snapshots must be ignored.'
 
-    function Get-WinEvent {
-        param($FilterHashtable, $MaxEvents)
-        $record = [pscustomobject]@{ TimeCreated = [datetime]::Now }
-        $record | Add-Member ScriptMethod ToXml { '<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event"><EventData><Data Name="BootTime">23100</Data></EventData></Event>' }
+    function New-TestBootEvent {
+        param([string]$Id, [string]$Data)
+        $record = [pscustomobject]@{ TimeCreated = [datetime]::Now; Xml = '<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event"><System><EventID>' + $Id + '</EventID></System><EventData>' + $Data + '</EventData></Event>' }
+        $record | Add-Member ScriptMethod ToXml { $this.Xml }
         $record | Add-Member ScriptMethod Dispose { }
         $record
     }
+    function Get-WinEvent {
+        param($LogName, $FilterXPath, $MaxEvents)
+        if ($FilterXPath -match 'EventID=101') {
+            New-TestBootEvent 101 '<Data Name="Name">C:\Users\someone\agent.exe</Data><Data Name="FriendlyName"></Data><Data Name="DegradationTime">900</Data>'
+            New-TestBootEvent 101 '<Data Name="Name">C:\Users\someone\agent.exe</Data><Data Name="FriendlyName"></Data><Data Name="DegradationTime">2500</Data>'
+            New-TestBootEvent 103 '<Data Name="Name">svc</Data><Data Name="FriendlyName">Test Service</Data><Data Name="DegradationTime">4000</Data>'
+            New-TestBootEvent 102 '<Data Name="Name">bad.sys</Data><Data Name="DegradationTime">0</Data>'
+        }
+        else { New-TestBootEvent 100 '<Data Name="BootTime">23100</Data>' }
+    }
     $boot = Get-PCFixerRecentBootTimes -Days 7
     Assert-Troubleshoot ($boot.Available -and $boot.Recent.Count -eq 1 -and $boot.Recent[0].BootMilliseconds -eq 23100) 'The startup diagnosis must read the named boot duration from the Windows event XML.'
+    $slow = Get-PCFixerBootDegradations -Days 7
+    Assert-Troubleshoot ($slow.State -eq 'Available' -and $slow.Items.Count -eq 2 -and $slow.Items[0].Name -eq 'Test Service' -and
+        $slow.Items[1].Name -eq 'agent.exe' -and $slow.Items[1].Occurrences -eq 2 -and $slow.Items[1].MaximumDelayMilliseconds -eq 2500) 'Slow boot components must be grouped, ordered by measured delay and stripped of paths.'
+    function Get-WinEvent { param($LogName, $FilterXPath, $MaxEvents) throw [UnauthorizedAccessException]::new() }
+    $denied = Get-PCFixerRecentBootTimes -Days 7
+    Assert-Troubleshoot (-not $denied.Available -and $denied.State -eq 'RequiresAdministrator') 'Denied log access must not be reported as an empty log.'
 
     function Get-PCFixerIncidentTimeline {
         param($Days, $IncidentTime)
