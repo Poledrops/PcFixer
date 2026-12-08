@@ -68,6 +68,10 @@ pcfixer.cmd -Action History -Json             Önceki bakım sonuçları (en ço
 pcfixer.cmd -Action History -ReportPath ".\bakim-gecmisi.html"    Son 30 günün grafiği
 pcfixer.cmd -Action Profile -Json             Donanım, RAM, disk, ağ ve başlangıç profili
 pcfixer.cmd -Action Performance -Json         Gerçek Windows sayaçları
+pcfixer.cmd -Action Hardware -Json            İşlemci, grafik, anakart ve güç bilgisi
+pcfixer.cmd -Action Memory -Json              Bellek kullanımı ve en çok bellek kullanan süreçler
+pcfixer.cmd -Action Disk -Json                Birimler, fiziksel diskler ve bakım uygunluğu
+pcfixer.cmd -Action Startup -Json             Başlangıç kayıtları ve hizmetler
 pcfixer.cmd -Action Gaming -Json              Oyun ayarları, grafik, sıcaklık, sürücü ve kaynak tanısı
 pcfixer.cmd -Action DisplayRefresh -Json     Mevcut çözünürlükte etkin ve Windows'un sınadığı en yüksek Hz
 pcfixer.cmd -Action DisplayRefresh -ApplyDisplayRefresh   15 saniyelik onaylı ekran modu denemesi
@@ -94,7 +98,8 @@ pcfixer.cmd -Action Status                    Yönetici CMD, işlem günlüğü
 pcfixer.cmd -Action Recover                   Yönetici CMD, yarım kalan işlemleri geri al
 pcfixer.cmd -Action Undo -Id "işlem-kimliği"   Yönetici CMD, kayıtlı işlemi geri al
 
-İşlem kapsamı, CSV biçimi ve örnek karşılaştırma bildirimi README.md içinde.
+İşlem kapsamı, CSV biçimi ve örnek karşılaştırma bildirimi için README.md içindeki
+ayrıntılı kullanım kılavuzu bağlantısını açın.
 '@
 }
 
@@ -204,7 +209,7 @@ function Invoke-PCFixerAction {
         'Disk' { Write-PCFixerReport (Get-PCFixerDiskAssessment) -Json:$Json }
         'Network' {
             $probe = $ProbeGateway
-            if ($FromMenu -and (Read-Host 'Yerel ağ geçidine ICMP ölçümü gönderilsin mi? [E/h]') -ceq 'E') { $probe = $true }
+            if ($FromMenu -and (Read-Host 'Yerel ağ geçidine ICMP ölçümü gönderilsin mi? [e/H]') -ieq 'E') { $probe = $true }
             Write-PCFixerReport (Get-PCFixerNetworkAssessment -ProbeGateway:$probe) -Json:$Json
         }
         'Startup' { Write-PCFixerReport (Get-PCFixerStartupAssessment) -Json:$Json }
@@ -285,7 +290,7 @@ function Invoke-PCFixerAction {
                 if (-not $targetId) { return }
                 if (-not $framePath) { $framePath = Join-Path ([IO.Path]::GetTempPath()) ('PCFixer-Oyun-' + [guid]::NewGuid().ToString('N') + '.csv') }
                 if (-not $compatibility.IsAdministrator -and -not $capturePath) {
-                    $capturePath = ([string](Read-Host 'PresentMon.exe yolu | İkinci CMD ile elle kayıt için Enter')).Trim().Trim('"')
+                    $capturePath = Read-PCFixerPathInput 'PresentMon.exe yolu | İkinci CMD ile elle kayıt için Enter'
                 }
                 if ($capturePath -and -not $durationSpecified) { $seconds = 30 }
                 if (-not $capturePath) {
@@ -298,10 +303,10 @@ function Invoke-PCFixerAction {
             }
             elseif ($FromMenu) {
                 if (-not [int]::TryParse((Read-Host 'Çalışan oyunun işlem kimliği (PID)'), [ref]$targetId)) { throw 'Sayısal bir PID girin.' }
-                $framePath = Read-Host 'PresentMon tarafından oluşturulacak yeni CSV dosyası'
-                $outputPath = Read-Host 'Kaydedilecek yeni JSON dosyası (isteğe bağlı)'
+                $framePath = Read-PCFixerPathInput 'PresentMon tarafından oluşturulacak yeni CSV dosyası'
+                $outputPath = Read-PCFixerPathInput 'Kaydedilecek yeni JSON dosyası (isteğe bağlı)'
                 if (-not $compatibility.IsAdministrator -and -not $capturePath) {
-                    $capturePath = Read-Host 'Otomatik kayıt için PresentMon.exe yolu (elle kayıt için boş bırakın)'
+                    $capturePath = Read-PCFixerPathInput 'Otomatik kayıt için PresentMon.exe yolu (elle kayıt için boş bırakın)'
                 }
             }
             if ($targetId -lt 1) { throw 'Oyun süreci için -ProcessId kullanın.' }
@@ -341,7 +346,7 @@ function Invoke-PCFixerAction {
                 if (-not [int]::TryParse((Read-Host 'Görev Yöneticisinden alınan işlem kimliği (PID)'), [ref]$targetProcessId)) {
                     throw 'Sayısal bir PID girin.'
                 }
-                if ((Read-Host 'G/Ç ve GPU sayaçları da izlensin mi? [E/h]') -ieq 'E') {
+                if ((Read-Host 'G/Ç ve GPU sayaçları da izlensin mi? [e/H]') -ieq 'E') {
                     $traceIo = $true
                     $traceGpu = $true
                 }
@@ -358,7 +363,7 @@ function Invoke-PCFixerAction {
         }
         { $_ -in @('Frames','Targets') } {
             $source = $Path
-            if ($FromMenu) { $source = Read-Host 'Yerel kare ölçümü CSV yolu' }
+            if ($FromMenu) { $source = Read-PCFixerPathInput 'Yerel kare ölçümü CSV yolu' }
             $source = Get-PCFixerRequiredPath $source 'CSV yolu için -Path kullanın.'
             if ($Name -eq 'Frames') {
                 $selector = @{ Format = $Format; Metric = $Metric }
@@ -371,7 +376,7 @@ function Invoke-PCFixerAction {
         }
         { $_ -in @('Compare','PowerTrial') } {
             $source = $Manifest
-            if ($FromMenu) { $source = Read-Host 'A/B karşılaştırma JSON bildirimi yolu' }
+            if ($FromMenu) { $source = Read-PCFixerPathInput 'A/B karşılaştırma JSON bildirimi yolu' }
             $source = Get-PCFixerRequiredPath $source 'JSON yolu için -Manifest kullanın.'
             if ($Name -eq 'Compare') {
                 if (-not $Json) { Write-PCFixerProgress 0 'Kare kayıtları ve ölçüm koşulları doğrulanıyor.' }

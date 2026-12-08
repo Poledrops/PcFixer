@@ -188,6 +188,16 @@ function Get-PCFixerSystemEventFilters {
     }
 }
 
+function New-PCFixerSystemEventQuery {
+    param([string]$Signal, [string]$TimeCondition, [string]$SourceCondition)
+    $query = "*[System[$TimeCondition and ($SourceCondition)]]"
+    # NTFS 98 also reports healthy volumes (CorruptionActionState 0). Those are not findings.
+    if ($Signal -eq 'FileSystemNtfs') {
+        $query += " and (*[System[EventID=55]] or *[EventData[Data[@Name='CorruptionActionState']!='0']])"
+    }
+    $query
+}
+
 function Get-PCFixerEventRetention {
     param([datetime]$StartUtc)
     $retained = Get-PCFixerEventSlice -Oldest -Limit 1
@@ -209,7 +219,8 @@ function Get-PCFixerReliabilityAudit {
     $signals = Get-PCFixerSystemEventFilters
     $retention = Get-PCFixerEventRetention -StartUtc $now.AddDays(-$Days)
     $results = @(foreach ($entry in $signals.GetEnumerator()) {
-        $filter = "*[System[TimeCreated[timediff(@SystemTime) <= $milliseconds and timediff(@SystemTime) >= 0] and ($($entry.Value))]]"
+        $filter = New-PCFixerSystemEventQuery -Signal $entry.Key -SourceCondition $entry.Value `
+            -TimeCondition "TimeCreated[timediff(@SystemTime) <= $milliseconds and timediff(@SystemTime) >= 0]"
         $slice = Get-PCFixerEventSlice -Filter $filter -Limit $limit
         [pscustomobject]@{
             Signal = $entry.Key
@@ -266,7 +277,8 @@ function Get-PCFixerIncidentTimeline {
     $unavailable = 0
     $partial = $false
     foreach ($entry in $filters.GetEnumerator()) {
-        $filter = "*[System[TimeCreated[@SystemTime >= '$startText' and @SystemTime <= '$endText'] and ($($entry.Value))]]"
+        $filter = New-PCFixerSystemEventQuery -Signal $entry.Key -SourceCondition $entry.Value `
+            -TimeCondition "TimeCreated[@SystemTime >= '$startText' and @SystemTime <= '$endText']"
         $slice = Get-PCFixerEventSlice -Filter $filter -Limit $Limit -IncludeEvents
         if ($slice.Truncated) { $truncated = $true }
         if ($slice.Availability -eq 'Unavailable') { $unavailable++ }

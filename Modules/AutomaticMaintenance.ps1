@@ -316,10 +316,5 @@ function Write-PCFixerAutomaticReport {
     Write-Host ''
     Write-Host 'Şimdi ne yapmalıyım?' -ForegroundColor Cyan
     if (-not $priorities.Count) { Write-Host 'Tamamlanan kontrollerde öncelikli bulgu yok.' }
-    foreach ($item in $priorities) {
-        if ($item.Level -eq 'crit') { Write-Host ("[Kritik] {0}" -f $item.Area) -ForegroundColor Red }
-        else { Write-Host ("[Uyarı] {0}" -f $item.Area) -ForegroundColor Yellow }
-        Write-Host ('  {0}' -f $item.Text)
-        Write-Host ('  Sıradaki adım | {0}' -f $item.NextStep)
-    }
+    Write-PCFixerPriorities $priorities
 }

@@ -88,8 +88,17 @@ function Write-PCFixerQuickCheck {
         if ($null -eq $Enabled) { 'Bilinmiyor' } elseif ($Enabled) { 'Açık' } else { 'Kapalı' }
     }
     Write-Host 'Hızlı kontrol' -ForegroundColor Cyan
+    # Aynı eşikler ve sıradaki adımlar bakım raporunda da kullanılır.
+    $items = @(Get-PCFixerAssessmentItems -Report ([pscustomobject]@{ Context = [pscustomobject]@{
+        Health = [pscustomobject]@{ Defender = $Report.Defender; Firewall = $Report.Firewall; WindowsUpdate = $Report.WindowsUpdate }
+        Profile = [pscustomobject]@{ Disk = $Report.Disk }
+    } }))
     foreach ($drive in $Report.Disk.Volumes) {
-        Write-Host ('{0}: boş alan %{1} ({2:N1} GB)' -f $drive.DriveLetter, $drive.FreePercent, ($drive.FreeBytes / 1GB))
+        $level = $items | Where-Object Area -eq ('{0}: sürücüsü' -f $drive.DriveLetter) | Select-Object -First 1 -ExpandProperty Level
+        $color = @{}
+        if ($level -eq 'crit') { $color.ForegroundColor = 'Red' }
+        elseif ($level -eq 'warn') { $color.ForegroundColor = 'Yellow' }
+        Write-Host ('{0}: boş alan %{1} ({2:N1} GB)' -f $drive.DriveLetter, $drive.FreePercent, ($drive.FreeBytes / 1GB)) @color
     }
     if (-not $Report.Disk.Volumes.Count -and $Report.Disk.Availability -eq 'Available') { Write-Host 'Yerel sabit sürücü bulunamadı.' }
     if ($Report.Disk.Availability -ne 'Available') { Write-Host 'Bazı yerel sürücülerin boş alanı okunamadı.' -ForegroundColor Yellow }
@@ -109,6 +118,27 @@ function Write-PCFixerQuickCheck {
     Write-Host ('Windows Update | {0}' -f $restart[$Report.WindowsUpdate.State])
     Write-Host ''
     Write-PCFixerIncidentTimeline $Report.Timeline -Title 'Son önemli sistem olayları'
+    Write-Host ''
+    Write-Host 'Şimdi ne yapmalıyım?' -ForegroundColor Cyan
+    $priorities = @(Get-PCFixerMaintenancePriorities -Items $items)
+    if (-not $priorities.Count) { Write-Host 'Okunabilen disk, koruma ve güncelleme bilgilerinde öncelikli bulgu yok.' }
+    Write-PCFixerPriorities $priorities
+}
+
+function Write-PCFixerPriorities {
+    param([object[]]$Items)
+    foreach ($item in $Items) {
+        if ($item.Level -eq 'crit') { Write-Host ('[Kritik] {0}' -f $item.Area) -ForegroundColor Red }
+        else { Write-Host ('[Uyarı] {0}' -f $item.Area) -ForegroundColor Yellow }
+        Write-Host ('  {0}' -f $item.Text)
+        Write-Host ('  Sıradaki adım | {0}' -f $item.NextStep)
+    }
+}
+
+# Pencereye sürüklenen dosyalar tırnak içinde gelir.
+function Read-PCFixerPathInput {
+    param([string]$Prompt)
+    ([string](Read-Host $Prompt)).Trim().Trim('"').Trim()
 }
 
 function Read-PCFixerLocalJson {

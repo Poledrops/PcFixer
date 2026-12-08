@@ -122,6 +122,12 @@ Assert-HealthValue 0 $kernel.ObservedCount 'Known no matches is exactly zero in 
 Assert-HealthValue 'Unavailable' $bug.Availability 'Denied query has no asserted count'
 Assert-HealthValue $null $bug.ObservedCount 'A denied query is distinguished from no matches'
 Assert-HealthValue $true ($script:eventQueries[-1] -match "Provider\[@Name='Microsoft-Windows-WER-SystemErrorReporting'\] and EventID=1001") '1001 is matched only to its intended provider'
+$ntfsQuery = @($script:eventQueries | Where-Object { $_ -match 'Microsoft-Windows-Ntfs' })
+Assert-HealthValue 1 $ntfsQuery.Count 'NTFS has one bounded query'
+Assert-HealthValue $true ($ntfsQuery[0].Contains("Data[@Name='CorruptionActionState']!='0'")) 'Healthy-volume NTFS 98 records are not counted as findings'
+# The real Event Log service must accept the query. No matches is a valid answer.
+try { $null = Microsoft.PowerShell.Diagnostics\Get-WinEvent -LogName System -FilterXPath $ntfsQuery[0] -MaxEvents 1 -ErrorAction Stop }
+catch { Assert-HealthValue 'NoMatchingEventsFound' (($_.FullyQualifiedErrorId -split ',')[0]) 'Windows accepts the NTFS event query' }
 Assert-HealthValue $false ((ConvertTo-Json $audit -Depth 10) -cmatch 'PRIVATE') 'The report drops backend errors, IDs, event payload and interface aliases'
 
 $timeline = Get-PCFixerIncidentTimeline -Limit $script:timelineLimit

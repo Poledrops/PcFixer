@@ -8,6 +8,8 @@ $env:PCFIXER_NO_ELEVATE = '1'
 . (Join-Path $project 'Modules\Maintenance.ps1')
 . (Join-Path $project 'Modules\Performance.ps1')
 . (Join-Path $project 'Modules\Menu.ps1')
+. (Join-Path $project 'Modules\Interface.ps1')
+. (Join-Path $project 'Modules\PdfReport.ps1')
 
 function Assert-PCFixerIntegration {
     param([bool]$Condition, [string]$Message)
@@ -36,6 +38,30 @@ try {
     Assert-PCFixerIntegration ($missing -eq $beforePath) 'A validated future capture path should be permitted before creation.'
     $help = & $launcher -Action Help
     Assert-PCFixerIntegration ($LASTEXITCODE -eq 0 -and ($help -join ' ') -match 'PCFixer') 'CMD launcher Help failed.'
+    $actions = @((Get-Command (Join-Path $project 'PCFixer.ps1')).Parameters['Action'].Attributes |
+        Where-Object { $_ -is [Management.Automation.ValidateSetAttribute] } | ForEach-Object { $_.ValidValues })
+    $undocumented = @($actions | Where-Object { $_ -notin @('Menu','Help') -and ($help -join "`n") -notmatch "-Action $_\b" })
+    Assert-PCFixerIntegration ($actions.Count -gt 2 -and $undocumented.Count -eq 0) ('Help must list every action. Missing: ' + ($undocumented -join ', '))
+    $unknownActions = @(Get-PCFixerMenuGroups | ForEach-Object { $_.Items.Values } | ForEach-Object { $_[1] } | Where-Object { $_ -notin $actions })
+    Assert-PCFixerIntegration ($unknownActions.Count -eq 0) 'Every dashboard entry must name a supported action.'
+
+    function Read-Host { param($Prompt) '  "C:\Kare kayitlari\oyun.csv"  ' }
+    try { Assert-PCFixerIntegration ((Read-PCFixerPathInput 'CSV') -ceq 'C:\Kare kayitlari\oyun.csv') 'A dragged-in quoted path must be accepted.' }
+    finally { Remove-Item -LiteralPath Function:\Read-Host }
+
+    $quickFixture = [pscustomobject]@{
+        Disk = [pscustomobject]@{ Availability = 'Available'; Volumes = @([pscustomobject]@{ DriveLetter = 'C'; SizeBytes = 100GB; FreeBytes = 5GB; FreePercent = 5 }) }
+        Defender = [pscustomobject]@{ RunningMode = 'Normal'; AntivirusEnabled = $true; RealTimeProtectionEnabled = $true; SignaturesOutOfDate = $false }
+        Firewall = [pscustomobject]@{ Availability = 'Available'; Profiles = @([pscustomobject]@{ Name = 'Public'; Enabled = $true }) }
+        WindowsUpdate = [pscustomobject]@{ State = 'Required' }
+        Timeline = [pscustomobject]@{ StartUtc = '2026-12-01T00:00:00Z'; EndUtc = '2026-12-02T00:00:00Z'; Availability = 'Available'; Truncated = $false; Events = @() }
+    }
+    $quickText = @(Write-PCFixerQuickCheck $quickFixture 6>&1 | ForEach-Object { $_.MessageData.Message }) -join "`n"
+    Assert-PCFixerIntegration ($quickText -match '(?s)\[Kritik\] C:.*\[Uyarı\] Windows Update') 'Quick check must rank low disk space before a pending restart and show next steps.'
+    $quickFixture.Disk.Volumes[0].FreeBytes = 60GB
+    $quickFixture.WindowsUpdate.State = 'NotReported'
+    $quickText = @(Write-PCFixerQuickCheck $quickFixture 6>&1 | ForEach-Object { $_.MessageData.Message }) -join "`n"
+    Assert-PCFixerIntegration ($quickText -match 'öncelikli bulgu yok' -and $quickText -notmatch '\[(Kritik|Uyarı)\]') 'A healthy quick check must not invent findings.'
     $routingLauncher = Join-Path $directory 'routing.cmd'
     $routingScript = Join-Path $directory 'PCFixer.ps1'
     $artifacts += @($routingLauncher, $routingScript)

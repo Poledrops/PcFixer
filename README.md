@@ -1,4 +1,4 @@
-# PCFixer 1.0 SÜRÜMÜ HAZIR!
+# PCFixer V1.1 SÜRÜMÜ HAZIR!
 
 <img src="assets/pcfixer-logo.png" alt="PCFixer logosu" width="176" height="176">
 
