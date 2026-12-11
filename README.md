@@ -53,4 +53,4 @@ Gerisi otomatik. 64 bit Windows, en az 8 GB bellek ve yaklaşık 15 GB boş disk
 
 **1** Otomatik bakım · **4** Sorunumu bul · **0** Güvenli durdurma veya çıkış
 
-[Ayrıntılı kullanım kılavuzu](https://github.com/Poledrops/PcFixer/blob/8a20cfd2c8f03b03e002c19e980a978bd1200e84/README.md) · [MIT lisansı](LICENSE)
+[Ayrıntılı kullanım kılavuzu](https://github.com/Poledrops/PcFixer/blob/ad9b9afabfa58baa6c7ef4cda52dde608a8a8182/README.md) · [MIT lisansı](LICENSE)
