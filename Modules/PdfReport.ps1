@@ -594,10 +594,16 @@ tr { break-inside: avoid; } tbody tr:nth-child(even) td { background: var(--soft
         , @('Gerçek zamanlı koruma', (& $yes (Get-PCFixerProp $defender 'RealTimeProtectionEnabled')))
         , @('Kurcalama koruması', (& $yes (Get-PCFixerProp $defender 'TamperProtectionEnabled')))
         , @('İmza sürümü', (Get-PCFixerProp $defender 'SignatureVersion'))
-        , @('İmzalar güncel', (& $yes (-not (Get-PCFixerProp $defender 'SignaturesOutOfDate'))))
+        , @('İmzalar güncel', $(
+            $outdated = Get-PCFixerProp $defender 'SignaturesOutOfDate'
+            if ($null -eq $outdated) { '-' } else { & $yes (-not $outdated) }))
     )
     foreach ($profileRow in @(Get-PCFixerList (Get-PCFixerProp $health 'Firewall') 'Profiles')) {
-        $securityRows += , @(('Güvenlik duvarı: {0}' -f (& $translate $script:PCFixerFirewallNames (Get-PCFixerProp $profileRow 'Name'))), ('{0} | varsayılan gelen: {1}' -f $(if (Get-PCFixerProp $profileRow 'Enabled') { 'Etkin' } else { 'Kapalı' }), (& $translate $script:PCFixerActionNames (Get-PCFixerProp $profileRow 'DefaultInboundAction'))))
+        $enabled = Get-PCFixerProp $profileRow 'Enabled'
+        $enabledText = if ($enabled -eq $true) { 'Etkin' } elseif ($enabled -eq $false) { 'Kapalı' } else { '-' }
+        $inbound = & $translate $script:PCFixerActionNames (Get-PCFixerProp $profileRow 'DefaultInboundAction')
+        if ($null -eq $inbound -or $inbound -eq '') { $inbound = '-' }
+        $securityRows += , @(('Güvenlik duvarı: {0}' -f (& $translate $script:PCFixerFirewallNames (Get-PCFixerProp $profileRow 'Name'))), ('{0} | varsayılan gelen: {1}' -f $enabledText, $inbound))
     }
     [void]$html.Append((ConvertTo-PCFixerPdfTable -Headers @('Denetim', 'Değer') -Rows $securityRows))
 

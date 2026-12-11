@@ -124,6 +124,14 @@ foreach ($needle in @('ŞğüıöçÇĞİÖŞÜ'.Substring(0, 0), 'charset="utf-
 Assert-PdfTest ($html.Contains('ÇĞİÖŞÜ') -and $html.Contains('Şğüıöç')) 'Turkish characters must survive into the HTML.'
 Assert-PdfTest (-not $html.Contains('<script>') -and $html.Contains('&lt;script&gt;')) 'Report values must be HTML-encoded.'
 Assert-PdfTest (-not $html.Contains('<b>kartı</b>') -and $html.Contains('&lt;b&gt;kartı')) 'Driver names must be HTML-encoded.'
+Assert-PdfTest ($html.Contains('<td>İmzalar güncel</td><td>Evet</td>') -and $html.Contains('<td>Etkin | varsayılan gelen: Engelle</td>')) 'Known Defender and firewall states must render as read.'
+$unknownSecurity = [pscustomobject]@{ Context = [pscustomobject]@{ Health = [pscustomobject]@{
+    Defender = [pscustomobject]@{ RunningMode = 'Normal'; AntivirusEnabled = $true; RealTimeProtectionEnabled = $true; SignaturesOutOfDate = $null }
+    Firewall = [pscustomobject]@{ Availability = 'Unavailable'; Profiles = @([pscustomobject]@{ Name = 'Private'; Enabled = $null; DefaultInboundAction = $null }) }
+} } }
+$unknownHtml = New-PCFixerPdfHtml -Report $unknownSecurity
+Assert-PdfTest ($unknownHtml.Contains('<td>İmzalar güncel</td><td>-</td>')) 'Unknown signature freshness must not render as up to date.'
+Assert-PdfTest ($unknownHtml.Contains('<td>- | varsayılan gelen: -</td>') -and -not $unknownHtml.Contains('Kapalı |')) 'An unread firewall profile must not render as disabled.'
 $noContext = New-PCFixerPdfHtml -Report $bare
 Assert-PdfTest ($noContext.Contains('Kayıt yok.')) 'Empty tables must say so.'
 Assert-PdfTest (-not $noContext.Contains('Önceki bakıma göre')) 'No trend section without a trend.'
