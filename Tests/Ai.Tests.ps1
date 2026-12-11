@@ -119,6 +119,14 @@ try {
     catch { $message = $_.Exception.Message }
     Assert-Ai ($message -match 'geçersiz') 'An expired link must be explained instead of saved as a model.'
 
+    # A download that starts over https must not be finished over http.
+    $downgraded = $false
+    try { Assert-PCFixerAiSecureRedirect -Requested 'https://www.bilge.gov.tr/api/indir/x' -Final 'http://cdn.example/x.zip' }
+    catch { $downgraded = $_.Exception.Message -match 'güvenli olmayan' }
+    Assert-Ai $downgraded 'A redirect from https to http must stop the download.'
+    Assert-PCFixerAiSecureRedirect -Requested 'https://www.bilge.gov.tr/api/indir/x' -Final 'https://cdn.example/x.zip'
+    Assert-PCFixerAiSecureRedirect -Requested 'http://127.0.0.1/model' -Final 'http://127.0.0.1/model'
+
     # A local package is installed only after the user confirms it or its hash matches.
     $local = Join-Path $fixture 'local.zip'
     [IO.File]::WriteAllText($local, 'package')

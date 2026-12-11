@@ -72,6 +72,15 @@ function Test-PCFixerAiModelLink {
     $uri.Scheme -eq 'https' -and $uri.Host -match '(\A|\.)(bilge|tubitak)\.gov\.tr\z'
 }
 
+# Windows PowerShell's HttpWebRequest follows a redirect from https to http. A download that
+# started over https must also end there, since PCFixer runs code from the packages it fetches.
+function Assert-PCFixerAiSecureRedirect {
+    param([Parameter(Mandatory)][uri]$Requested, [Parameter(Mandatory)][uri]$Final, [string]$Label = 'Dosya')
+    if ($Requested.Scheme -eq 'https' -and $Final.Scheme -ne 'https') {
+        throw ('{0} güvenli olmayan bir bağlantıya yönlendirildi. İndirme durduruldu.' -f $Label)
+    }
+}
+
 # Resumable download. A partial file is kept at "<Destination>.part" until it is complete.
 function Save-PCFixerAiDownload {
     param([Parameter(Mandatory)][string]$Uri, [Parameter(Mandatory)][string]$Destination, [string]$Label = 'Dosya')
@@ -103,6 +112,7 @@ function Save-PCFixerAiDownload {
 
     $input = $output = $null
     try {
+        Assert-PCFixerAiSecureRedirect -Requested $request.RequestUri -Final $response.ResponseUri -Label $Label
         if ($response.ResponseUri.AbsolutePath -match 'baglanti-gecersiz|invalid-link') {
             throw 'İndirme bağlantısının süresi dolmuş veya bağlantı geçersiz.'
         }
