@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="520" viewBox="0 0 1200 520" role="img" aria-labelledby="t d">
+  <title id="t">PCFixer Yapay Zekâ ile Tanı</title>
+  <desc id="d">Sorununuzu Türkçe yazarsınız, yerel model anlar, PCFixer bilgisayarı ölçer ve kanıta dayalı sonucu gösterir.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#07111f"/>
+      <stop offset="0.6" stop-color="#0b1b2e"/>
+      <stop offset="1" stop-color="#08262c"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#5eead4"/>
+      <stop offset="1" stop-color="#60a5fa"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#2dd4bf" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#2dd4bf" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1200" height="520" rx="24" fill="url(#bg)"/>
+  <circle cx="1030" cy="70" r="330" fill="url(#glow)"/>
+  <rect x="0.5" y="0.5" width="1199" height="519" rx="23.5" fill="none" stroke="#ffffff" stroke-opacity="0.10"/>
+
+  <g font-family="'Segoe UI', -apple-system, BlinkMacSystemFont, Helvetica, Arial, sans-serif">
+    <text x="64" y="76" font-size="15" font-weight="600" letter-spacing="4" fill="#5eead4">PCFIXER · YAPAY ZEKÂ İLE TANI</text>
+    <text x="62" y="150" font-size="54" font-weight="700" fill="#f8fafc">Sorununu Türkçe anlat.</text>
+    <text x="62" y="214" font-size="54" font-weight="700" fill="url(#accent)">Gerisini ölçümler söylesin.</text>
+    <text x="64" y="258" font-size="19" fill="#94a3b8">Yapay zekâ bilgisayarında çalışır. Kurulumdan sonra internete ihtiyaç duymaz.</text>
+
+    <g fill="#ffffff" fill-opacity="0.045" stroke="#ffffff" stroke-opacity="0.11">
+      <rect x="64" y="302" width="244" height="148" rx="16"/>
+      <rect x="340" y="302" width="244" height="148" rx="16"/>
+      <rect x="616" y="302" width="244" height="148" rx="16"/>
+      <rect x="892" y="302" width="244" height="148" rx="16"/>
+    </g>
+    <g fill="none" stroke="url(#accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M317 376h13m-5-5 5 5-5 5"/>
+      <path d="M593 376h13m-5-5 5 5-5 5"/>
+      <path d="M869 376h13m-5-5 5 5-5 5"/>
+    </g>
+    <g font-size="14" font-weight="700" letter-spacing="2" fill="#5eead4">
+      <text x="88" y="340">01</text>
+      <text x="364" y="340">02</text>
+      <text x="640" y="340">03</text>
+      <text x="916" y="340">04</text>
+    </g>
+    <g font-size="23" font-weight="600" fill="#f1f5f9">
+      <text x="88" y="378">Anlat</text>
+      <text x="364" y="378">Anlar</text>
+      <text x="640" y="378">Ölçer</text>
+      <text x="916" y="378">Gösterir</text>
+    </g>
+    <g font-size="15" fill="#94a3b8">
+      <text x="88" y="408">“Oyun oynarken</text>
+      <text x="88" y="430">ekran donuyor.”</text>
+      <text x="364" y="408">Cümleni doğru tanı</text>
+      <text x="364" y="430">alanıyla eşleştirir.</text>
+      <text x="640" y="408">Salt okunur ölçümleri</text>
+      <text x="640" y="430">çalıştırır.</text>
+      <text x="916" y="408">Bulgu, geçmişe göre</text>
+      <text x="916" y="430">fark ve sıradaki adım.</text>
+    </g>
+    <text x="64" y="491" font-size="14" fill="#64748b">Bilge ile geliştirilmiştir · bilge.gov.tr/license</text>
+  </g>
+</svg>
