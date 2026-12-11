@@ -1,4 +1,4 @@
-﻿Set-StrictMode -Version 2.0
+Set-StrictMode -Version 2.0
 
 function Get-PCFixerCbsDirectory {
     Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'Logs\CBS'
@@ -256,23 +256,55 @@ function Invoke-PCFixerNative {
         $process = [Diagnostics.Process]::Start($info)
         $process.StandardInput.Close()
         $readers = @($process.StandardOutput, $process.StandardError)
-        $pending = @($readers[0].ReadLineAsync(), $readers[1].ReadLineAsync())
+        # DISM ilerleme çubuğunu "\r[=== 97.9% ===]" biçiminde, satır sonu olmadan yeniler.
+        # ReadLineAsync "\r" gördüğünde sonraki karakteri beklediği için son güncelleme (örn. %100)
+        # DISM sonraki çıktıyı verene kadar tutulur ve ekranda eski yüzde takılı görünür.
+        # Bu yüzden karakterler okunur ve "\r" veya "\n" görülür görülmez satır bildirilir.
+        $buffers = @((New-Object char[] 4096), (New-Object char[] 4096))
+        $partial = @((New-Object Text.StringBuilder), (New-Object Text.StringBuilder))
+        $lastData = @(0, 0)
+        $pending = @($readers[0].ReadAsync($buffers[0], 0, 4096), $readers[1].ReadAsync($buffers[1], 0, 4096))
         while (($pending[0] -or $pending[1]) -and $timer.ElapsedMilliseconds -lt $TimeoutMilliseconds) {
             . $wait
             if ($timer.Elapsed.TotalSeconds -ge $nextProgress) { $nextProgress += 30 }
             $active = [Threading.Tasks.Task[]]@($pending | Where-Object { $null -ne $_ })
             $ready = [Threading.Tasks.Task]::WaitAny($active, 100)
-            if ($ready -lt 0) { continue }
-            $index = [Array]::IndexOf($pending, $active[$ready])
-            $line = $pending[$index].GetAwaiter().GetResult()
-            if ($null -eq $line) { $pending[$index] = $null; continue }
-            $pending[$index] = $readers[$index].ReadLineAsync()
-            $line = $line.Replace([string][char]0, '').Trim()
-            if (-not $line) { continue }
-            Write-Host $line
-            if (-not $line.StartsWith('[')) {
-                if ($recent.Count -eq 32) { $null = $recent.Dequeue() }
-                $recent.Enqueue($line)
+            $lines = [Collections.Generic.List[string]]::new()
+            if ($ready -lt 0) {
+                # Çubuk "\r" ile başlıyor ve satır sonu yoksa son güncelleme bir sonraki çıktıya kadar
+                # beklemesin: çıktı 300 ms durulursa eldeki parça da bildirilir.
+                foreach ($stream in 0..1) {
+                    if ($partial[$stream].Length -and ($timer.ElapsedMilliseconds - $lastData[$stream]) -ge 300) {
+                        $lines.Add($partial[$stream].ToString()); $null = $partial[$stream].Clear()
+                    }
+                }
+            }
+            else {
+                $index = [Array]::IndexOf($pending, $active[$ready])
+                $count = $pending[$index].GetAwaiter().GetResult()
+                $lastData[$index] = $timer.ElapsedMilliseconds
+                if ($count -le 0) {
+                    $pending[$index] = $null
+                    if ($partial[$index].Length) { $lines.Add($partial[$index].ToString()); $null = $partial[$index].Clear() }
+                }
+                else {
+                    $pending[$index] = $readers[$index].ReadAsync($buffers[$index], 0, 4096)
+                    foreach ($char in $buffers[$index][0..($count - 1)]) {
+                        if ($char -eq "`r" -or $char -eq "`n") {
+                            if ($partial[$index].Length) { $lines.Add($partial[$index].ToString()); $null = $partial[$index].Clear() }
+                        }
+                        else { $null = $partial[$index].Append($char) }
+                    }
+                }
+            }
+            foreach ($line in $lines) {
+                $line = $line.Replace([string][char]0, '').Trim()
+                if (-not $line) { continue }
+                Write-Host $line
+                if (-not $line.StartsWith('[')) {
+                    if ($recent.Count -eq 32) { $null = $recent.Dequeue() }
+                    $recent.Enqueue($line)
+                }
             }
         }
         while ($timer.ElapsedMilliseconds -lt $TimeoutMilliseconds -and -not $process.WaitForExit(100)) {
