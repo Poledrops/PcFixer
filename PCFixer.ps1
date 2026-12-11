@@ -2,7 +2,7 @@
 param(
     [ValidateSet('Menu','Help','Profile','Hardware','Memory','Disk','Network','Startup','Performance',
         'Targets','Frames','Compare','PowerTrial','Gaming','GameBenchmark','DisplayRefresh','CleanupPreview','Cleanup','DiskCheck','DiskOptimization',
-        'Integrity','ComponentStore','Status','Recover','Undo','Health','StorageHealth','FullAudit','ProcessTrace','Verify','AutoMaintenance','QuickCheck','IncidentTimeline','Troubleshoot','Drivers','Battery','History')]
+        'Integrity','ComponentStore','Status','Recover','Undo','Health','StorageHealth','FullAudit','ProcessTrace','Verify','AutoMaintenance','QuickCheck','IncidentTimeline','Troubleshoot','Drivers','Battery','History','AiDiagnosis')]
     [string]$Action = 'Menu',
     [string]$ReportPath,
     [switch]$NoPdf,
@@ -42,7 +42,7 @@ if ($PSVersionTable.PSEdition -ne 'Desktop' -or $PSVersionTable.PSVersion -lt [v
 $windowsModules = Join-Path $PSHOME 'Modules'
 $machineModules = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::ProgramFiles)) 'WindowsPowerShell\Modules'
 $env:PSModulePath = "$windowsModules;$machineModules"
-foreach ($module in @('Assessment','Health','StorageHealth','Performance','StutterCounters','ProcessTrace','DisplayRefresh','Gaming','Transactions','Interface','Maintenance','Drivers','Battery','ReportExport','PdfReport','History','DiskUsage','Troubleshoot','AutomaticMaintenance','PowerTrial','Verification','Menu')) {
+foreach ($module in @('Assessment','Health','StorageHealth','Performance','StutterCounters','ProcessTrace','DisplayRefresh','Gaming','Transactions','Interface','Maintenance','Drivers','Battery','ReportExport','PdfReport','History','DiskUsage','Troubleshoot','AutomaticMaintenance','PowerTrial','Verification','Menu','AiSetup','AiDiagnosis')) {
     . (Join-Path $PSScriptRoot ("Modules\{0}.ps1" -f $module))
 }
 
@@ -60,6 +60,7 @@ pcfixer.cmd -Action Troubleshoot -Symptom DiskSpace -DriveLetter C   Disk alanı
 pcfixer.cmd -Action Troubleshoot -Symptom Startup   Açılış tanısı
 pcfixer.cmd -Action Troubleshoot -Symptom UnexpectedShutdown   Beklenmedik kapanma tanısı
 pcfixer.cmd -Action Troubleshoot -Symptom GameStutter  Oyun seçerek takılma ölçümü
+pcfixer.cmd -Action AiDiagnosis               Yapay zekâ ile tanı (standart oturum)
                                               Bakım sonunda PDF raporu masaüstüne kaydedilir (-NoPdf ile kapatılır)
 pcfixer.cmd -Action AutoMaintenance -ReportPath "C:\Raporlar\bakim.pdf"    Raporu .pdf, .html veya .json kaydet
 pcfixer.cmd -Action Drivers -Json             Ekran, ağ, ses, Bluetooth ve depolama sürücüleri
@@ -109,6 +110,23 @@ function Get-PCFixerRequiredPath {
     $Value
 }
 
+# Read-only measurement for the AI diagnosis. Returns the report object, or nothing if it was not taken.
+function Get-PCFixerAiMeasurement {
+    param([string]$Module)
+
+    try {
+        if ($Module -eq 'GameStutter') {
+            Write-Host 'Takılmayı ölçmek için oyun açık olmalı.' -ForegroundColor Cyan
+            $script:PCFixerLastStutter = $null
+            Invoke-PCFixerAction -Name 'Troubleshoot' -SelectedSymptom 'GameStutter' -FromMenu | Out-Host
+            return $script:PCFixerLastStutter
+        }
+        if ($Module -eq 'DiskSpace') { Write-Host 'Klasör boyutları ölçülüyor…' -ForegroundColor Cyan }
+        Get-PCFixerTroubleshootReport -Symptom $Module -Days $EventDays
+    }
+    catch { Write-Host $_.Exception.Message -ForegroundColor Yellow }
+}
+
 function Invoke-PCFixerAction {
     param([string]$Name, [switch]$FromMenu, [string]$SelectedSymptom = $Symptom, [switch]$DiagnoseStutter)
     if ($Json -and $Name -notin @('Profile','Hardware','Memory','Disk','Network','Startup',
@@ -117,6 +135,14 @@ function Invoke-PCFixerAction {
     }
     switch ($Name) {
         'Help' { Show-PCFixerHelp }
+        'AiDiagnosis' {
+            try { Invoke-PCFixerAiDiagnosis -Compatibility $compatibility -Measure ${function:Get-PCFixerAiMeasurement} }
+            catch {
+                Write-Host ('Yapay zekâ tanısı kullanılamıyor: {0}' -f $_.Exception.Message) -ForegroundColor Yellow
+                Write-Host 'Sorunumu bul menüsündeki diğer tanılar çalışmaya devam eder.'
+                if (-not $FromMenu) { exit 1 }
+            }
+        }
         'AutoMaintenance' {
             if ($Json -and ($Manifest -or $ApplyDisplayRefresh)) {
                 throw 'Etkileşimli güç planı ve ekran denemeleri için -Json olmadan çalıştırın.'
@@ -320,7 +346,7 @@ function Invoke-PCFixerAction {
                 -Progress $stageProgress -MeasurementsPath $MeasurementsPath -PresentMonPath $capturePath -CaptureDelaySeconds $CaptureDelaySeconds -DiagnoseStutter:$DiagnoseStutter
             if ($outputPath) { Export-PCFixerGamingJson -Report $benchmark -Path $outputPath }
             if ($Json) { Write-PCFixerReport $benchmark -Json }
-            elseif ($DiagnoseStutter) { Write-PCFixerGameStutterReport -Benchmark $benchmark -FramePath $framePath }
+            elseif ($DiagnoseStutter) { $script:PCFixerLastStutter = $benchmark; Write-PCFixerGameStutterReport -Benchmark $benchmark -FramePath $framePath }
             else {
                 Write-PCFixerReport $benchmark.Frame
                 $benchmark.Summary | Format-Table -AutoSize | Out-Host
@@ -502,7 +528,10 @@ function Show-PCFixerMenu {
             '4' {
                 $selectedSymptom = Read-PCFixerTroubleshootSymptom
                 if (-not $selectedSymptom) { continue mainMenuLoop }
-                try { Invoke-PCFixerAction -Name 'Troubleshoot' -SelectedSymptom $selectedSymptom -FromMenu }
+                try {
+                    if ($selectedSymptom -eq 'AiDiagnosis') { Invoke-PCFixerAction -Name 'AiDiagnosis' -FromMenu }
+                    else { Invoke-PCFixerAction -Name 'Troubleshoot' -SelectedSymptom $selectedSymptom -FromMenu }
+                }
                 catch { Write-Host $_.Exception.Message -ForegroundColor Red }
             }
             'H' { Show-PCFixerHelp }

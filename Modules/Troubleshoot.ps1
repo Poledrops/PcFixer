@@ -4,6 +4,7 @@
         '2' = @('Disk doluyor', 'DiskSpace')
         '3' = @('Kendi kendine kapanıyor', 'UnexpectedShutdown')
         '4' = @('Oyun takılıyor', 'GameStutter')
+        '5' = @('Yapay Zekâ ile Tanı', 'AiDiagnosis')
     }
     Write-Host 'Sorunumu bul' -ForegroundColor Cyan
     foreach ($option in $options.GetEnumerator()) { Write-Host ('{0}  {1}' -f $option.Key, $option.Value[0]) }
@@ -14,7 +15,7 @@
         Write-Host ''
         if ($key -eq '0') { return }
         if ($options.Contains($key)) { return $options[$key][1] }
-        Write-Host 'Geçersiz giriş. 1, 2, 3, 4 veya 0 tuşunu kullanın.' -ForegroundColor Yellow
+        Write-Host 'Geçersiz giriş. 1, 2, 3, 4, 5 veya 0 tuşunu kullanın.' -ForegroundColor Yellow
     }
 }
 

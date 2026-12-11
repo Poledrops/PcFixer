@@ -17,7 +17,7 @@ set "PCFIXER_MAINTENANCE="
 set "PCFIXER_JSON="
 :scan_arguments
 if "%~1"=="" goto empty_argument
-for %%A in (Gaming DisplayRefresh QuickCheck IncidentTimeline Troubleshoot History GameBenchmark Compare Verify) do (
+for %%A in (Gaming DisplayRefresh QuickCheck IncidentTimeline Troubleshoot History GameBenchmark Compare Verify AiDiagnosis) do (
     if /i "%~1"=="-Action" if /i "%~2"=="%%A" goto run_original
     if /i "%~1"=="-Action:%%A" goto run_original
 )
