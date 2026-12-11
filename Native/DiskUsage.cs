@@ -130,19 +130,21 @@ namespace PCFixer
                     return result;
                 }
 
-                List<Entry> entries = ReadDirectory(path);
+                IEnumerable<Entry> entries = ReadDirectory(path);
                 // On the system drive, examine personal files before large OS and application trees.
                 if (depth == 0)
                 {
-                    int users = entries.FindIndex(delegate(Entry item) {
+                    var list = new List<Entry>(entries);
+                    int users = list.FindIndex(delegate(Entry item) {
                         return item.IsDirectory && string.Equals(item.Name, "Users", StringComparison.OrdinalIgnoreCase);
                     });
                     if (users > 0)
                     {
-                        Entry first = entries[users];
-                        entries.RemoveAt(users);
-                        entries.Insert(0, first);
+                        Entry first = list[users];
+                        list.RemoveAt(users);
+                        list.Insert(0, first);
                     }
+                    entries = list;
                 }
 
                 foreach (Entry entry in entries)
@@ -172,10 +174,10 @@ namespace PCFixer
 
         // One directory handle returns allocation, attributes and file IDs for many entries at once.
         // Opening every file instead costs a random metadata read per file, which dominates on HDDs.
-        private List<Entry> ReadDirectory(string path)
+        // Entries are yielded as they are read, so the scan limits also bound a single huge directory.
+        private IEnumerable<Entry> ReadDirectory(string path)
         {
             const uint ListDirectory = 1, ShareAll = 7, OpenExisting = 3, BackupSemantics = 0x02000000, OpenReparsePoint = 0x00200000;
-            var entries = new List<Entry>();
             using (SafeFileHandle directory = CreateFileW(LongPath(path), ListDirectory, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics | OpenReparsePoint, IntPtr.Zero))
             {
                 if (directory.IsInvalid) throw Failure(Marshal.GetLastWin32Error());
@@ -214,12 +216,12 @@ namespace PCFixer
                                     identity.IdLow = (ulong)Marshal.ReadInt64(item, 72);
                                     identity.IdHigh = (ulong)Marshal.ReadInt64(item, 80);
                                 }
-                                entries.Add(new Entry {
+                                yield return new Entry {
                                     Name = name,
                                     Attributes = (FileAttributes)Marshal.ReadInt32(item, 56),
                                     Allocation = Marshal.ReadInt64(item, 48),
                                     Identity = identity
-                                });
+                                };
                             }
                             int next = Marshal.ReadInt32(item, 0);
                             if (next == 0) break;
@@ -229,7 +231,6 @@ namespace PCFixer
                 }
                 finally { Marshal.FreeHGlobal(buffer); }
             }
-            return entries;
         }
 
         private void MeasureFile(string path, Entry entry, DiskUsageFolder owner)
