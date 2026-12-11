@@ -259,4 +259,12 @@ finally {
     [IO.Directory]::Delete($directory, $false)
 }
 
-Write-Host 'Integration tests passed (CMD, dashboard widths, JSON, CSV comparison, scope check and NTFS round-trip).'
+# Windows PowerShell 5.1 reads BOM-less scripts with the ANSI code page, which corrupts Turkish text.
+$withoutBom = @(Get-ChildItem -LiteralPath $project -Filter '*.ps1' -File -Recurse | Where-Object {
+    $bytes = [IO.File]::ReadAllBytes($_.FullName)
+    $hasBom = $bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF
+    -not $hasBom -and [Text.Encoding]::GetEncoding(28591).GetString($bytes) -cmatch '[^\x00-\x7F]'
+} | ForEach-Object { $_.FullName.Substring($project.Length + 1) })
+Assert-PCFixerIntegration ($withoutBom.Count -eq 0) ('Non-ASCII scripts must be saved as UTF-8 with BOM: ' + ($withoutBom -join ', '))
+
+Write-Host 'Integration tests passed (CMD, dashboard widths, JSON, CSV comparison, scope check, NTFS round-trip and script encoding).'

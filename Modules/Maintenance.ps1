@@ -1,4 +1,4 @@
-Set-StrictMode -Version 2.0
+﻿Set-StrictMode -Version 2.0
 
 function Get-PCFixerCbsDirectory {
     Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::Windows)) 'Logs\CBS'
@@ -230,7 +230,10 @@ function Get-PCFixerNativeCheckResult {
 
 function Invoke-PCFixerNative {
     param([string]$Tool, [string]$Arguments, [string]$Stage, [scriptblock]$OnPoll,
-        [ValidateRange(100,7200000)][int]$TimeoutMilliseconds = 7200000)
+        [ValidateRange(100,7200000)][int]$TimeoutMilliseconds = 7200000, [Text.Encoding]$StreamEncoding)
+    # sfc.exe yönlendirilmiş çıktıyı UTF-16LE yazar. Konsol kod sayfasıyla okunursa Türkçe
+    # karakterler bozulur ve sonuç iletisi tanınmaz.
+    if (-not $StreamEncoding -and $Tool -eq 'sfc.exe') { $StreamEncoding = [Text.Encoding]::Unicode }
     $path = Join-Path ([Environment]::SystemDirectory) $Tool
     $info = New-Object Diagnostics.ProcessStartInfo
     $info.FileName = $path
@@ -239,6 +242,10 @@ function Invoke-PCFixerNative {
     $info.RedirectStandardInput = $true
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
+    if ($StreamEncoding) {
+        $info.StandardOutputEncoding = $StreamEncoding
+        $info.StandardErrorEncoding = $StreamEncoding
+    }
     $info.WorkingDirectory = [Environment]::SystemDirectory
     $process = $null
     $exitCode = $null

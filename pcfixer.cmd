@@ -13,17 +13,14 @@ if "%PCFIXER_NO_ELEVATE%"=="1" goto run
 if /i "%~1"=="--elevated" goto check_elevation
 
 rem Determine the route without changing the original arguments in %%*.
-set "PCFIXER_MAINTENANCE="
-set "PCFIXER_JSON="
 :scan_arguments
 if "%~1"=="" goto empty_argument
 for %%A in (Gaming DisplayRefresh QuickCheck IncidentTimeline Troubleshoot History GameBenchmark Compare Verify AiDiagnosis) do (
     if /i "%~1"=="-Action" if /i "%~2"=="%%A" goto run_original
     if /i "%~1"=="-Action:%%A" goto run_original
 )
-if /i "%~1"=="-Action" if /i "%~2"=="AutoMaintenance" set "PCFIXER_MAINTENANCE=1"
-if /i "%~1"=="-Action:AutoMaintenance" set "PCFIXER_MAINTENANCE=1"
-if /i "%~1"=="-Json" set "PCFIXER_JSON=1"
+rem JSON output stays attached to the calling console so it can be redirected.
+if /i "%~1"=="-Json" goto run_original
 shift /1
 goto scan_arguments
 
@@ -32,8 +29,6 @@ if not "%1"=="" (
     shift /1
     goto scan_arguments
 )
-rem JSON maintenance stays attached to the calling console.
-if defined PCFIXER_MAINTENANCE if defined PCFIXER_JSON goto run_original
 
 :check_elevation
 "%SystemRoot%\System32\fltmc.exe" >nul 2>&1 && goto run
@@ -43,9 +38,12 @@ if /i "%~1"=="--elevated" (
 )
 
 :elevate
+rem The elevated process does not inherit this environment, so the working
+rem directory and the original arguments travel on its command line.
 set "PCFIXER_SELF=%~f0"
 set "PCFIXER_FWD=%*"
-"%PCFIXER_PS%" -NoLogo -NoProfile -Command "try { Start-Process -FilePath $env:ComSpec -ArgumentList ('/k', ('\"\"' + $env:PCFIXER_SELF + '\" --elevated\"')) -Verb RunAs -ErrorAction Stop } catch { exit 1 }" 2>nul
+set "PCFIXER_CWD=%CD%"
+"%PCFIXER_PS%" -NoLogo -NoProfile -Command "$q = [char]34; $line = 'pushd ' + $q + $env:PCFIXER_CWD + $q + ' && ' + $q + $env:PCFIXER_SELF + $q + ' --elevated ' + $env:PCFIXER_FWD; try { Start-Process -FilePath $env:ComSpec -ArgumentList ('/k ' + $line) -Verb RunAs -ErrorAction Stop } catch { exit 1 }" 2>nul
 if errorlevel 1 (
     >&2 echo Yonetici izni verilmedi. Standart oturumda devam etmek icin: set PCFIXER_NO_ELEVATE=1
     exit /b 1
@@ -53,10 +51,13 @@ if errorlevel 1 (
 exit /b 0
 
 :run
-if /i "%~1"=="--elevated" (
-    "%PCFIXER_PS%" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0PCFixer.ps1" %PCFIXER_FWD%
-    exit /b %ERRORLEVEL%
-)
+if /i not "%~1"=="--elevated" goto run_original
+rem Drop the --elevated marker and forward the remaining arguments unchanged.
+set "PCFIXER_FWD=%*"
+call set "PCFIXER_FWD=%%PCFIXER_FWD:*--elevated=%%"
+"%PCFIXER_PS%" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0PCFixer.ps1" %PCFIXER_FWD%
+exit /b %ERRORLEVEL%
+
 :run_original
 "%PCFIXER_PS%" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0PCFixer.ps1" %*
 exit /b %ERRORLEVEL%
