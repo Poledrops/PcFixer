@@ -58,9 +58,10 @@ function Invoke-PCFixerVerificationChild {
 }
 
 $report = Invoke-PCFixerVerification
-Assert-VerificationTest ($report.Status -eq 'Partial' -and $report.TestsPassed -eq 18) 'An unavailable live provider must not appear as a failing test or a complete run.'
+Assert-VerificationTest ($report.Status -eq 'Partial' -and $report.TestsPassed -eq 19) 'An unavailable live provider must not appear as a failing test or a complete run.'
 Assert-VerificationTest ('Troubleshoot' -in $report.Tests.Test) 'Verification must include guided troubleshooting tests.'
 Assert-VerificationTest ('NativeProgress' -in $report.Tests.Test) 'Verification must include the native tool output tests.'
+Assert-VerificationTest ('Ai' -in $report.Tests.Test) 'Verification must include the AI diagnosis tests.'
 Assert-VerificationTest ($report.LiveChecks[0].Status -eq 'Partial' -and $report.LiveChecks[1].Status -eq 'Passed') 'Live provider and counter states should be distinct.'
 Assert-VerificationTest ($report.LiveChecks[2].Check -eq 'Gaming' -and $report.LiveChecks[2].Status -eq 'Passed') 'Verification must check the live gaming path.'
 $script:simulateInvalidJson = $true
