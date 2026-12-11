@@ -111,7 +111,7 @@ namespace PCFixer {
     foreach ($keep in @($false,$true)) {
         $start = [Diagnostics.ProcessStartInfo]::new()
         $start.FileName = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
-        $start.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' + $guardPath + '"'
+        $start.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $guardPath + '"'
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true
         $start.RedirectStandardInput = $true

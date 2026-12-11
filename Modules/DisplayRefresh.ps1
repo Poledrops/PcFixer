@@ -55,7 +55,7 @@ function Start-PCFixerDisplayGuard {
     $guard = Join-Path (Split-Path -Parent $PSScriptRoot) 'Native\DisplayRefreshGuard.ps1'
     $start = [Diagnostics.ProcessStartInfo]::new()
     $start.FileName = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
-    $start.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "' + $guard + '"'
+    $start.Arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + $guard + '"'
     if ($Undo) { $start.Arguments += ' -Undo' }
     $start.WorkingDirectory = [Environment]::SystemDirectory
     $start.UseShellExecute = $false

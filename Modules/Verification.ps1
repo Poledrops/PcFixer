@@ -14,7 +14,7 @@
     try {
         $info = [Diagnostics.ProcessStartInfo]::new()
         $info.FileName = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
-        $info.Arguments = ('-NoLogo -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File "{0}" {1}' -f $ScriptPath, $Arguments)
+        $info.Arguments = ('-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" {1}' -f $ScriptPath, $Arguments)
         $info.WorkingDirectory = Split-Path -Parent $ScriptPath
         $info.UseShellExecute = $false
         $info.CreateNoWindow = $true

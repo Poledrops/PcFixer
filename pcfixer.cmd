@@ -54,9 +54,9 @@ exit /b 0
 
 :run
 if /i "%~1"=="--elevated" (
-    "%PCFIXER_PS%" -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0PCFixer.ps1" %PCFIXER_FWD%
+    "%PCFIXER_PS%" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0PCFixer.ps1" %PCFIXER_FWD%
     exit /b %ERRORLEVEL%
 )
 :run_original
-"%PCFIXER_PS%" -NoLogo -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0PCFixer.ps1" %*
+"%PCFIXER_PS%" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%~dp0PCFixer.ps1" %*
 exit /b %ERRORLEVEL%
