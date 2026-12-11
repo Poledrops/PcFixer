@@ -17,18 +17,21 @@ namespace PCFixer
         public long Bytes { get; internal set; }
         public bool Complete { get; internal set; }
         public bool HasSharedFiles { get; internal set; }
+        internal DiskUsageFolder Parent;
     }
 
     public sealed class DiskUsageScan
     {
         private const int ReportDepth = 3;
         private const int FolderLimit = 4096;
+        private const int BufferSize = 64 * 1024;
         private const FileAttributes ExcludedAttributes = FileAttributes.ReparsePoint | FileAttributes.Offline;
         private readonly Stopwatch elapsed = Stopwatch.StartNew();
         private readonly int entryLimit;
         private readonly int timeLimitMs;
         private readonly List<DiskUsageFolder> folders = new List<DiskUsageFolder>();
-        private readonly HashSet<FileIdentity> sharedFiles = new HashSet<FileIdentity>();
+        private readonly Dictionary<FileIdentity, Sighting> files = new Dictionary<FileIdentity, Sighting>();
+        private bool legacyDirectoryInfo;
 
         public string VolumeId { get; private set; }
         public DiskUsageFolder[] Folders { get { return folders.ToArray(); } }
@@ -37,7 +40,7 @@ namespace PCFixer
         public int UnreadableEntries { get; private set; }
         public long RootFilesBytes { get; private set; }
         public long SharedFileBytes { get; private set; }
-        public int SharedFileCount { get { return sharedFiles.Count; } }
+        public int SharedFileCount { get; private set; }
         public bool ScanLimitReached { get; private set; }
         public bool FolderLimitReached { get; private set; }
 
@@ -45,13 +48,12 @@ namespace PCFixer
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetVolumeNameForVolumeMountPoint(string root, StringBuilder volume, int length);
 
-        [StructLayout(LayoutKind.Sequential)]
-        private struct StandardInfo
-        {
-            public long AllocationSize, EndOfFile;
-            public uint Links;
-            public byte DeletePending, Directory;
-        }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+        private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+
+        [DllImport("kernel32.dll", ExactSpelling = true, SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, IntPtr info, uint size);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct CompressionInfo
@@ -61,45 +63,36 @@ namespace PCFixer
             public byte UnitShift, ChunkShift, ClusterShift, Reserved1, Reserved2, Reserved3;
         }
 
-        [StructLayout(LayoutKind.Sequential)]
-        private struct AttributeTagInfo
-        {
-            public FileAttributes Attributes;
-            public uint ReparseTag;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        private struct FileIdentity : IEquatable<FileIdentity>
-        {
-            public ulong Volume, IdLow, IdHigh;
-            public bool Equals(FileIdentity other) { return Volume == other.Volume && IdLow == other.IdLow && IdHigh == other.IdHigh; }
-            public override bool Equals(object other) { return other is FileIdentity && Equals((FileIdentity)other); }
-            public override int GetHashCode() { return Volume.GetHashCode() ^ IdLow.GetHashCode() ^ IdHigh.GetHashCode(); }
-        }
-
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
-        private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
-
-        [DllImport("kernel32.dll", ExactSpelling = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out StandardInfo info, uint size);
-
         [DllImport("kernel32.dll", ExactSpelling = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out CompressionInfo info, uint size);
 
-        [DllImport("kernel32.dll", ExactSpelling = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out AttributeTagInfo info, uint size);
-
-        [DllImport("kernel32.dll", ExactSpelling = true)]
-        [return: MarshalAs(UnmanagedType.Bool)]
-        private static extern bool GetFileInformationByHandleEx(SafeFileHandle file, int kind, out FileIdentity info, uint size);
-
-        private static readonly uint standardSize = (uint)Marshal.SizeOf(typeof(StandardInfo));
         private static readonly uint compressionSize = (uint)Marshal.SizeOf(typeof(CompressionInfo));
-        private static readonly uint attributeSize = (uint)Marshal.SizeOf(typeof(AttributeTagInfo));
-        private static readonly uint identitySize = (uint)Marshal.SizeOf(typeof(FileIdentity));
+
+        private struct FileIdentity : IEquatable<FileIdentity>
+        {
+            public ulong IdLow, IdHigh;
+            public bool IsEmpty { get { return IdLow == 0 && IdHigh == 0; } }
+            public bool Equals(FileIdentity other) { return IdLow == other.IdLow && IdHigh == other.IdHigh; }
+            public override bool Equals(object other) { return other is FileIdentity && Equals((FileIdentity)other); }
+            public override int GetHashCode() { return IdLow.GetHashCode() ^ IdHigh.GetHashCode(); }
+        }
+
+        private struct Sighting
+        {
+            public DiskUsageFolder Owner;
+            public long Size;
+            public bool Shared;
+        }
+
+        private struct Entry
+        {
+            public string Name;
+            public FileAttributes Attributes;
+            public long Allocation;
+            public FileIdentity Identity;
+            public bool IsDirectory { get { return (Attributes & FileAttributes.Directory) != 0; } }
+        }
 
         private DiskUsageScan(int entryLimit, int timeLimitMs)
         {
@@ -110,16 +103,17 @@ namespace PCFixer
         public static DiskUsageScan Measure(string root, int entryLimit, int timeLimitMs)
         {
             var scan = new DiskUsageScan(entryLimit, timeLimitMs);
+            string fullRoot = new DirectoryInfo(root).FullName;
             var volume = new StringBuilder(64);
-            if (GetVolumeNameForVolumeMountPoint(Path.GetPathRoot(root), volume, volume.Capacity))
+            if (GetVolumeNameForVolumeMountPoint(Path.GetPathRoot(fullRoot), volume, volume.Capacity))
                 scan.VolumeId = volume.ToString();
-            scan.MeasureFolder(new DirectoryInfo(root), 0);
+            scan.MeasureFolder(fullRoot, null, 0, true);
             return scan;
         }
 
-        private DiskUsageFolder MeasureFolder(DirectoryInfo directory, int depth)
+        private DiskUsageFolder MeasureFolder(string path, DiskUsageFolder parent, int depth, bool checkAttributes)
         {
-            var result = new DiskUsageFolder { Path = directory.FullName, Depth = depth, Complete = true };
+            var result = new DiskUsageFolder { Path = path, Depth = depth, Complete = true, Parent = parent };
             if (depth <= ReportDepth)
             {
                 if (folders.Count < FolderLimit) folders.Add(result);
@@ -129,23 +123,45 @@ namespace PCFixer
             try
             {
                 if (depth > 256) throw new PathTooLongException();
-                if ((directory.Attributes & ExcludedAttributes) != 0)
+                if (checkAttributes && (File.GetAttributes(path) & ExcludedAttributes) != 0)
                 {
                     ExcludedEntries++;
                     result.Complete = false;
                     return result;
                 }
 
+                List<Entry> entries = ReadDirectory(path);
                 // On the system drive, examine personal files before large OS and application trees.
-                DirectoryInfo users = depth == 0 ? new DirectoryInfo(Path.Combine(directory.FullName, "Users")) : null;
-                bool usersScanned = users != null && users.Exists;
-                if (usersScanned && !MeasureEntry(users, result, depth)) return result;
-
-                foreach (FileSystemInfo entry in directory.EnumerateFileSystemInfos())
+                if (depth == 0)
                 {
-                    if (usersScanned && string.Equals(entry.FullName, users.FullName, StringComparison.OrdinalIgnoreCase))
-                        continue;
-                    if (!MeasureEntry(entry, result, depth)) break;
+                    int users = entries.FindIndex(delegate(Entry item) {
+                        return item.IsDirectory && string.Equals(item.Name, "Users", StringComparison.OrdinalIgnoreCase);
+                    });
+                    if (users > 0)
+                    {
+                        Entry first = entries[users];
+                        entries.RemoveAt(users);
+                        entries.Insert(0, first);
+                    }
+                }
+
+                foreach (Entry entry in entries)
+                {
+                    if (Entries >= entryLimit || elapsed.ElapsedMilliseconds >= timeLimitMs)
+                    {
+                        ScanLimitReached = true;
+                        result.Complete = false;
+                        break;
+                    }
+                    Entries++;
+                    if ((entry.Attributes & ExcludedAttributes) != 0) ExcludedEntries++;
+                    else if (entry.IsDirectory)
+                    {
+                        DiskUsageFolder child = MeasureFolder(Combine(path, entry.Name), result, depth + 1, false);
+                        result.Complete &= child.Complete;
+                        if (ScanLimitReached) break;
+                    }
+                    else MeasureFile(Combine(path, entry.Name), entry, result);
                 }
             }
             catch (IOException) { MarkUnreadable(result); }
@@ -154,90 +170,147 @@ namespace PCFixer
             return result;
         }
 
-        private bool MeasureEntry(FileSystemInfo entry, DiskUsageFolder owner, int depth)
+        // One directory handle returns allocation, attributes and file IDs for many entries at once.
+        // Opening every file instead costs a random metadata read per file, which dominates on HDDs.
+        private List<Entry> ReadDirectory(string path)
         {
-            if (Entries >= entryLimit || elapsed.ElapsedMilliseconds >= timeLimitMs)
+            const uint ListDirectory = 1, ShareAll = 7, OpenExisting = 3, BackupSemantics = 0x02000000, OpenReparsePoint = 0x00200000;
+            var entries = new List<Entry>();
+            using (SafeFileHandle directory = CreateFileW(LongPath(path), ListDirectory, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics | OpenReparsePoint, IntPtr.Zero))
             {
-                ScanLimitReached = true;
-                owner.Complete = false;
-                return false;
-            }
-
-            Entries++;
-            try
-            {
-                if ((entry.Attributes & ExcludedAttributes) != 0) ExcludedEntries++;
-                else if (entry is DirectoryInfo)
+                if (directory.IsInvalid) throw Failure(Marshal.GetLastWin32Error());
+                IntPtr buffer = Marshal.AllocHGlobal(BufferSize);
+                try
                 {
-                    DiskUsageFolder child = MeasureFolder((DirectoryInfo)entry, depth + 1);
-                    owner.Bytes += child.Bytes;
-                    owner.Complete &= child.Complete;
-                    owner.HasSharedFiles |= child.HasSharedFiles;
+                    bool first = true;
+                    while (true)
+                    {
+                        // FileIdExtdDirectoryInfo carries 128-bit IDs (ReFS). FileIdBothDirectoryInfo is the fallback.
+                        int kind = legacyDirectoryInfo ? (first ? 11 : 10) : (first ? 20 : 19);
+                        if (!GetFileInformationByHandleEx(directory, kind, buffer, BufferSize))
+                        {
+                            int error = Marshal.GetLastWin32Error();
+                            if (error == 18) break; // ERROR_NO_MORE_FILES
+                            if (first && !legacyDirectoryInfo && (error == 1 || error == 50 || error == 87 || error == 124))
+                            {
+                                legacyDirectoryInfo = true;
+                                continue;
+                            }
+                            throw Failure(error);
+                        }
+                        first = false;
+                        int offset = 0;
+                        while (true)
+                        {
+                            IntPtr item = IntPtr.Add(buffer, offset);
+                            int nameOffset = legacyDirectoryInfo ? 104 : 88;
+                            string name = Marshal.PtrToStringUni(IntPtr.Add(item, nameOffset), Marshal.ReadInt32(item, 60) / 2);
+                            if (name != "." && name != "..")
+                            {
+                                var identity = new FileIdentity();
+                                if (legacyDirectoryInfo) identity.IdLow = (ulong)Marshal.ReadInt64(item, 96);
+                                else
+                                {
+                                    identity.IdLow = (ulong)Marshal.ReadInt64(item, 72);
+                                    identity.IdHigh = (ulong)Marshal.ReadInt64(item, 80);
+                                }
+                                entries.Add(new Entry {
+                                    Name = name,
+                                    Attributes = (FileAttributes)Marshal.ReadInt32(item, 56),
+                                    Allocation = Marshal.ReadInt64(item, 48),
+                                    Identity = identity
+                                });
+                            }
+                            int next = Marshal.ReadInt32(item, 0);
+                            if (next == 0) break;
+                            offset += next;
+                        }
+                    }
                 }
-                else
-                {
-                    MeasureFile(entry.FullName, owner, depth);
-                }
+                finally { Marshal.FreeHGlobal(buffer); }
             }
-            catch (IOException) { MarkUnreadable(owner); }
-            catch (UnauthorizedAccessException) { MarkUnreadable(owner); }
-
-            return !ScanLimitReached;
+            return entries;
         }
 
-        private void MeasureFile(string path, DiskUsageFolder owner, int depth)
+        private void MeasureFile(string path, Entry entry, DiskUsageFolder owner)
         {
-            const uint ReadAttributes = 0x80, ShareAll = 7, OpenExisting = 3, OpenReparsePoint = 0x00200000;
-            using (SafeFileHandle file = CreateFileW(path, ReadAttributes, ShareAll, IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero))
+            long size = entry.Allocation;
+            if (size < 0) { MarkUnreadable(owner); return; }
+            if ((entry.Attributes & (FileAttributes.Compressed | FileAttributes.SparseFile)) != 0)
             {
-                AttributeTagInfo attributes;
-                StandardInfo standard;
-                if (file.IsInvalid || !GetFileInformationByHandleEx(file, 9, out attributes, attributeSize))
-                {
-                    MarkUnreadable(owner);
-                    return;
-                }
-                if ((attributes.Attributes & ExcludedAttributes) != 0) { ExcludedEntries++; return; }
-                if (!GetFileInformationByHandleEx(file, 1, out standard, standardSize) ||
-                    standard.DeletePending != 0 || standard.Directory != 0 || standard.Links == 0 || standard.AllocationSize < 0)
-                {
-                    MarkUnreadable(owner);
-                    return;
-                }
-                long size = standard.AllocationSize;
-                if ((attributes.Attributes & (FileAttributes.Compressed | FileAttributes.SparseFile)) != 0)
+                // Directory entries report the allocation before compression. These files are rare, so open them.
+                const uint ReadAttributes = 0x80, ShareAll = 7, OpenExisting = 3, OpenReparsePoint = 0x00200000;
+                using (SafeFileHandle file = CreateFileW(LongPath(path), ReadAttributes, ShareAll, IntPtr.Zero, OpenExisting, OpenReparsePoint, IntPtr.Zero))
                 {
                     CompressionInfo compressed;
-                    if (!GetFileInformationByHandleEx(file, 8, out compressed, compressionSize) || compressed.CompressedSize < 0)
+                    if (file.IsInvalid || !GetFileInformationByHandleEx(file, 8, out compressed, compressionSize) || compressed.CompressedSize < 0)
                     {
                         MarkUnreadable(owner);
                         return;
                     }
                     size = compressed.CompressedSize;
                 }
-                if (standard.Links > 1)
-                {
-                    // Record affected folders so a change in link count cannot masquerade as growth.
-                    owner.HasSharedFiles = true;
-                    // Shared allocation has no single owning folder. Count it once at the scan level.
-                    FileIdentity identity;
-                    if (!GetFileInformationByHandleEx(file, 18, out identity, identitySize) || (identity.IdLow == 0 && identity.IdHigh == 0))
-                    {
-                        MarkUnreadable(owner);
-                        return;
-                    }
-                    if (sharedFiles.Add(identity)) SharedFileBytes += size;
-                    return;
-                }
-                owner.Bytes += size;
-                if (depth == 0) RootFilesBytes += size;
             }
+
+            if (entry.Identity.IsEmpty)
+            {
+                Count(owner, size);
+                return;
+            }
+            Sighting earlier;
+            if (!files.TryGetValue(entry.Identity, out earlier))
+            {
+                files.Add(entry.Identity, new Sighting { Owner = owner, Size = size });
+                Count(owner, size);
+                return;
+            }
+            // A second name for the same file is a hard link. Shared allocation has no single owning folder,
+            // so move it out of the first folder's totals and count it once at the scan level.
+            if (!earlier.Shared)
+            {
+                Count(earlier.Owner, -earlier.Size);
+                MarkShared(earlier.Owner);
+                SharedFileBytes += earlier.Size;
+                SharedFileCount++;
+                earlier.Shared = true;
+                files[entry.Identity] = earlier;
+            }
+            // Record affected folders so a change in link count cannot masquerade as growth.
+            MarkShared(owner);
+        }
+
+        private void Count(DiskUsageFolder owner, long size)
+        {
+            if (owner.Depth == 0) RootFilesBytes += size;
+            for (DiskUsageFolder folder = owner; folder != null; folder = folder.Parent) folder.Bytes += size;
+        }
+
+        private static void MarkShared(DiskUsageFolder owner)
+        {
+            for (DiskUsageFolder folder = owner; folder != null && !folder.HasSharedFiles; folder = folder.Parent)
+                folder.HasSharedFiles = true;
         }
 
         private void MarkUnreadable(DiskUsageFolder folder)
         {
             UnreadableEntries++;
             folder.Complete = false;
+        }
+
+        private static string Combine(string directory, string name)
+        {
+            return directory.EndsWith("\\", StringComparison.Ordinal) ? directory + name : directory + "\\" + name;
+        }
+
+        private static string LongPath(string path)
+        {
+            return path.StartsWith("\\\\", StringComparison.Ordinal) ? path : "\\\\?\\" + path;
+        }
+
+        private static Exception Failure(int error)
+        {
+            if (error == 5) return new UnauthorizedAccessException();
+            return new IOException(new System.ComponentModel.Win32Exception(error).Message);
         }
     }
 }
