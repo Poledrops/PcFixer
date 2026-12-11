@@ -195,6 +195,89 @@ try {
     Assert-Ai (($second.Changes -join ' ') -match '40 -> 5' -and $second.Evidence.Conclusion -notmatch '\ABelirsiz') 'The change since the previous diagnosis must be shown.'
     Assert-Ai (@($second.Similar | Where-Object Source -eq 'Tanı').Count -eq 1 -and @(Read-PCFixerAiMemory -Path $memoryPath).Count -eq 2) 'Earlier diagnoses must be found and kept.'
 
+    # The model is released before the measurement, which may be a game under load.
+    $script:order = @()
+    $null = Invoke-PCFixerAiCase -Complaint 'disk doldu' -Embedder $embedder -Ask $never -MemoryPath (Join-Path $fixture 'order.json') `
+        -Measure { param($Module) $script:order += 'measure' } -EmbedderDone { $script:order += 'released' }
+    Assert-Ai (($script:order -join ',') -ceq 'released,measure') 'The embedding model must be released before measuring.'
+
+    # Worker protocol: a stand-in process loads once, keeps serving UTF-8 requests and reports failures.
+    $stub = Join-Path $fixture 'worker.exe'
+    Add-Type -OutputAssembly $stub -OutputType ConsoleApplication -ReferencedAssemblies System.Web.Extensions -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Web.Script.Serialization;
+public static class StubWorker
+{
+    public static int Main(string[] args)
+    {
+        string log = null, model = null;
+        for (int i = 0; i < args.Length - 1; i++)
+        {
+            if (args[i] == "--log") log = args[i + 1];
+            if (args[i] == "--model") model = args[i + 1];
+        }
+        if (model.EndsWith("broken"))
+        {
+            Console.Error.WriteLine("MemoryError: cannot allocate");
+            return 1;
+        }
+        File.WriteAllText(log, "loaded\n");
+        var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false));
+        output.NewLine = "\n";
+        output.AutoFlush = true;
+        output.WriteLine("{\"ready\": true}");
+        var input = new StreamReader(Console.OpenStandardInput(), new UTF8Encoding(false));
+        var json = new JavaScriptSerializer();
+        int requests = 0;
+        string line;
+        while ((line = input.ReadLine()) != null)
+        {
+            requests++;
+            var texts = (object[])((Dictionary<string, object>)json.DeserializeObject(line))["texts"];
+            if ((string)texts[0] == "fail")
+            {
+                output.WriteLine("{\"error\": \"ValueError: rejected\"}");
+                continue;
+            }
+            var vectors = new List<double[]>();
+            foreach (string text in texts) vectors.Add(new double[] { text.Length, text.Split('ş').Length - 1, requests });
+            output.WriteLine(json.Serialize(new Dictionary<string, object> { { "vectors", vectors } }));
+        }
+        return 0;
+    }
+}
+'@
+    $stubState = [pscustomobject]@{ Python = $stub; ModelDirectory = (Join-Path $fixture 'model'); Device = 'cpu' }
+    # Smart App Control or an application control policy may refuse a freshly built program.
+    # That says nothing about PCFixer, so only these checks are skipped.
+    $worker = $null
+    try { $worker = Start-PCFixerAiWorker -State $stubState }
+    catch { Write-Host ('Model işlemi testleri atlandı: deneme programı başlatılamadı. {0}' -f $_.Exception.Message) -ForegroundColor Yellow }
+    if ($worker) {
+        try {
+            $workerFirst = @(Invoke-PCFixerAiWorker -Worker $worker -Texts @('şikâyet ış', 'oyun'))
+            $workerFailure = ''
+            try { $null = Invoke-PCFixerAiWorker -Worker $worker -Texts @('fail') } catch { $workerFailure = $_.Exception.Message }
+            $workerSecond = @(Invoke-PCFixerAiWorker -Worker $worker -Texts @("satır`nyeni"))
+            Assert-Ai ($workerFirst.Count -eq 2 -and $workerFirst[0][0] -eq 10 -and $workerFirst[0][1] -eq 2) 'Turkish text must reach the model unchanged.'
+            Assert-Ai ($workerFailure -match 'ValueError' -and $workerSecond[0][0] -eq 10 -and $workerSecond[0][2] -eq 3) 'One loaded model must keep serving after a failed request.'
+            $workerProcess = $worker.Process.Id
+            $workerDirectory = $worker.Directory
+        }
+        finally { Stop-PCFixerAiWorker $worker }
+        Assert-Ai ($worker.Stopped -and -not (Get-Process -Id $workerProcess -ErrorAction SilentlyContinue) -and -not [IO.Directory]::Exists($workerDirectory)) 'A stopped worker must leave no process or files.'
+        Stop-PCFixerAiWorker $worker
+
+        $broken = Start-PCFixerAiWorker -State ([pscustomobject]@{ Python = $stub; ModelDirectory = 'broken'; Device = 'cpu' })
+        $workerFailure = ''
+        try { $null = Invoke-PCFixerAiWorker -Worker $broken -Texts @('x') } catch { $workerFailure = $_.Exception.Message }
+        finally { Stop-PCFixerAiWorker $broken }
+        Assert-Ai ($workerFailure -match 'yeterli bellek') 'An early worker failure must be explained.'
+    }
+
     # Insufficient evidence stays undetermined.
     Assert-Ai ((Get-PCFixerAiEvidence -Module GameStutter -Report $null).Conclusion -match '\ABelirsiz') 'No measurement means no conclusion.'
     $shutdown = [pscustomobject]@{ Timeline = [pscustomobject]@{ Availability = 'Available'; Events = @([pscustomobject]@{ Signal = 'KernelPower41' }) }; NextStep = 'x' }

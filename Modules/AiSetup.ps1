@@ -503,36 +503,117 @@ function Install-PCFixerAiRuntime {
     $python
 }
 
-# Runs the offline worker once and returns one vector per text.
-function Get-PCFixerAiEmbeddings {
-    param([Parameter(Mandatory)][string[]]$Texts, [Parameter(Mandatory)]$State, [string]$Worker = $script:PCFixerAiWorker)
+# Starts the offline worker. It loads the model once and keeps it until Stop-PCFixerAiWorker,
+# so loading can run while the user types and every later request reuses the loaded model.
+function Start-PCFixerAiWorker {
+    param([Parameter(Mandatory)]$State, [string]$Worker = $script:PCFixerAiWorker)
 
     $work = Join-Path ([IO.Path]::GetTempPath()) ('PCFixer-AI-' + [guid]::NewGuid().ToString('N'))
     $null = [IO.Directory]::CreateDirectory($work)
-    try {
-        $requestPath = Join-Path $work 'request.json'
-        $responsePath = Join-Path $work 'response.json'
-        $errorPath = Join-Path $work 'error.txt'
-        $json = ConvertTo-Json -InputObject @{ texts = [string[]]$Texts } -Depth 3
-        [IO.File]::WriteAllText($requestPath, $json, [Text.UTF8Encoding]::new($false))
-        $arguments = '-I "{0}" --model "{1}" --request "{2}" --response "{3}" --device {4}' -f $Worker, $State.ModelDirectory, $requestPath, $responsePath, $State.Device
-        $process = Start-Process -FilePath $State.Python -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardError $errorPath -RedirectStandardOutput (Join-Path $work 'output.txt')
-        $null = $process.Handle
-        if (-not $process.WaitForExit(900000)) {
-            $process.Kill()
-            throw 'Model 15 dakika içinde yanıt vermedi.'
-        }
-        if ($process.ExitCode -ne 0 -or -not [IO.File]::Exists($responsePath)) {
-            $detail = ''
-            if ([IO.File]::Exists($errorPath)) { $detail = [string](@(Get-Content -LiteralPath $errorPath -Encoding UTF8 | Where-Object { $_.Trim() }) | Select-Object -Last 1) }
-            if ($detail -match 'MemoryError|out of memory|not enough memory') { throw 'Model için yeterli bellek yok. Açık uygulamaları kapatıp yeniden deneyin.' }
-            throw ('Yerel model çalıştırılamadı. Ayrıntı: {0}' -f $detail)
-        }
-        $response = Get-Content -LiteralPath $responsePath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if (@($response.vectors).Count -ne $Texts.Count) { throw 'Model beklenen sayıda sonuç döndürmedi.' }
-        foreach ($vector in $response.vectors) { , ([double[]]$vector) }
+    $log = Join-Path $work 'worker.log'
+    $start = [Diagnostics.ProcessStartInfo]::new([string]$State.Python)
+    $start.Arguments = '-I -X utf8 "{0}" --model "{1}" --device {2} --log "{3}"' -f $Worker, $State.ModelDirectory, $State.Device, $log
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    # The worker moves its error output to the log once it starts. This keeps what Python reports before that.
+    $start.RedirectStandardError = $true
+    $start.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
+    try { $process = [Diagnostics.Process]::Start($start) }
+    catch {
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+        throw ('Yerel model çalıştırılamadı. Ayrıntı: {0}' -f $_.Exception.Message)
     }
-    finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+    [pscustomobject]@{ Process = $process; Directory = $work; Log = $log; Errors = $process.StandardError.ReadToEndAsync(); Ready = $false; Stopped = $false }
+}
+
+function Stop-PCFixerAiWorker {
+    param([AllowNull()]$Worker)
+
+    if ($null -eq $Worker -or $Worker.Stopped) { return }
+    $Worker.Stopped = $true
+    try {
+        if (-not $Worker.Process.HasExited) {
+            # Closing the input ends the worker's request loop.
+            try { $Worker.Process.StandardInput.Close() } catch { }
+            if (-not $Worker.Process.WaitForExit(5000)) {
+                try { $Worker.Process.Kill() } catch { }
+                $null = $Worker.Process.WaitForExit(5000)
+            }
+        }
+    }
+    finally {
+        $Worker.Process.Dispose()
+        Remove-Item -LiteralPath $Worker.Directory -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# The worker's last log or error line explains a failure that happened before it could reply.
+function New-PCFixerAiWorkerFailure {
+    param([Parameter(Mandatory)]$Worker, [string]$Detail)
+
+    if (-not $Detail) {
+        $null = $Worker.Process.WaitForExit(5000)
+        $text = ''
+        try {
+            $stream = [IO.File]::Open($Worker.Log, 'Open', 'Read', 'ReadWrite, Delete')
+            try { $text = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8).ReadToEnd() }
+            finally { $stream.Dispose() }
+        }
+        catch { }
+        if (-not $text.Trim() -and $Worker.Errors.Wait(5000)) { $text = $Worker.Errors.Result }
+        $Detail = [string](@($text -split '\r?\n' | Where-Object { $_.Trim() }) | Select-Object -Last 1)
+    }
+    if ($Detail -match 'MemoryError|out of memory|not enough memory') { return 'Model için yeterli bellek yok. Açık uygulamaları kapatıp yeniden deneyin.' }
+    'Yerel model çalıştırılamadı. Ayrıntı: {0}' -f $Detail
+}
+
+function Read-PCFixerAiWorkerReply {
+    param([Parameter(Mandatory)]$Worker, [int]$TimeoutMilliseconds = 900000)
+
+    $pending = $Worker.Process.StandardOutput.ReadLineAsync()
+    if (-not $pending.Wait($TimeoutMilliseconds)) {
+        Stop-PCFixerAiWorker $Worker
+        throw 'Model 15 dakika içinde yanıt vermedi.'
+    }
+    $line = $pending.Result
+    if ($null -eq $line) {
+        $message = New-PCFixerAiWorkerFailure -Worker $Worker
+        Stop-PCFixerAiWorker $Worker
+        throw $message
+    }
+    $reply = ConvertFrom-Json -InputObject $line
+    if ($reply.PSObject.Properties['error']) { throw (New-PCFixerAiWorkerFailure -Worker $Worker -Detail ([string]$reply.error)) }
+    $reply
+}
+
+# Sends one request to a running worker and returns one vector per text.
+function Invoke-PCFixerAiWorker {
+    param([Parameter(Mandatory)]$Worker, [Parameter(Mandatory)][string[]]$Texts)
+
+    if ($Worker.Stopped) { throw 'Yerel model kapatıldı.' }
+    # The first reply arrives when the model has finished loading.
+    if (-not $Worker.Ready) {
+        $null = Read-PCFixerAiWorkerReply -Worker $Worker
+        $Worker.Ready = $true
+    }
+    # Written as UTF-8 bytes: Windows PowerShell cannot set the encoding of a child's standard input.
+    $json = ConvertTo-Json -InputObject @{ texts = [string[]]$Texts } -Depth 3 -Compress
+    $bytes = [Text.Encoding]::UTF8.GetBytes($json + "`n")
+    try {
+        $pipe = $Worker.Process.StandardInput.BaseStream
+        $pipe.Write($bytes, 0, $bytes.Length)
+        $pipe.Flush()
+    }
+    catch [IO.IOException] {
+        $message = New-PCFixerAiWorkerFailure -Worker $Worker
+        Stop-PCFixerAiWorker $Worker
+        throw $message
+    }
+    $reply = Read-PCFixerAiWorkerReply -Worker $Worker
+    if (@($reply.vectors).Count -ne $Texts.Count) { throw 'Model beklenen sayıda sonuç döndürmedi.' }
+    foreach ($vector in $reply.vectors) { , ([double[]]$vector) }
 }
 
 # The saved state counts as ready only if the verified model and interpreter are still unchanged.
@@ -563,8 +644,9 @@ function Test-PCFixerAiOffline {
     }
 }
 
+# With -Session, the worker that passed the check is left running in $Session.Worker for the caller.
 function Install-PCFixerAi {
-    param([string]$Root = (Get-PCFixerAiRoot))
+    param([string]$Root = (Get-PCFixerAiRoot), [hashtable]$Session)
 
     Write-Host 'Yapay zekâ ilk kurulumu' -ForegroundColor Cyan
     $system = Get-PCFixerAiSystemInfo -Root $Root
@@ -608,7 +690,12 @@ function Install-PCFixerAi {
         VerifiedUtc = $null
     }
     Write-Host 'Model ağ kullanmadan yüklenip örnek bir şikâyetle sınanıyor.' -ForegroundColor Cyan
-    $check = Test-PCFixerAiOffline -Embedder { param($Texts) Get-PCFixerAiEmbeddings -Texts $Texts -State $state }
+    $aiWorker = Start-PCFixerAiWorker -State $state
+    if ($Session) { $Session.Worker = $aiWorker }
+    try {
+        $check = Test-PCFixerAiOffline -Embedder { param($Texts) Invoke-PCFixerAiWorker -Worker $aiWorker -Texts $Texts }
+    }
+    finally { if (-not $Session) { Stop-PCFixerAiWorker $aiWorker } }
     if (-not $check.Passed) {
         throw 'Model yüklendi ancak örnek şikâyet doğru tanı modülüyle eşleşmedi. Yapay zekâ etkinleştirilmedi.'
     }

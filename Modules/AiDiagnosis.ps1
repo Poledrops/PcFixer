@@ -375,7 +375,9 @@ function Invoke-PCFixerAiCase {
         [Parameter(Mandatory)][scriptblock]$Ask,
         [Parameter(Mandatory)][scriptblock]$Measure,
         [string]$MemoryPath = (Get-PCFixerAiMemoryPath),
-        [object[]]$Maintenance = @()
+        [object[]]$Maintenance = @(),
+        # Runs once the embedder is no longer needed, before the measurement.
+        [scriptblock]$EmbedderDone
     )
 
     $module = Select-PCFixerAiModule -Complaint $Complaint -Embedder $Embedder -Ask $Ask
@@ -387,6 +389,8 @@ function Invoke-PCFixerAiCase {
     Write-Host "Eşleşen tanı | $label" -ForegroundColor Cyan
     $memory = @(Read-PCFixerAiMemory -Path $MemoryPath)
     $similar = @(Find-PCFixerAiSimilarReports -Complaint $Complaint -Memory $memory -Maintenance $Maintenance -Embedder $Embedder)
+    # A loaded model would take memory and processor time from the measurement, such as a game being measured.
+    if ($EmbedderDone) { & $EmbedderDone }
 
     $report = & $Measure $module
     $evidence = Get-PCFixerAiEvidence -Module $module -Report $report
@@ -422,16 +426,23 @@ function Invoke-PCFixerAiDiagnosis {
         Write-Host "Pencere açılmazsa $launcher dosyasına çift tıklayın."
         return
     }
-    $state = Get-PCFixerAiState
-    if ($state) { Write-Host 'Yapay Zekâ Hazır' -ForegroundColor Green }
-    else { $state = Install-PCFixerAi }
-    $embedder = { param($Texts) Get-PCFixerAiEmbeddings -Texts $Texts -State $state }
+    # One worker serves every embedding request of this diagnosis, so the model is loaded once.
+    $aiSession = @{ Worker = $null }
+    try {
+        $state = Get-PCFixerAiState
+        if ($state) { Write-Host 'Yapay Zekâ Hazır' -ForegroundColor Green }
+        else { $state = Install-PCFixerAi -Session $aiSession }
+        # Loading starts now and continues while the complaint is typed.
+        if (-not $aiSession.Worker) { $aiSession.Worker = Start-PCFixerAiWorker -State $state }
+        $embedder = { param($Texts) Invoke-PCFixerAiWorker -Worker $aiSession.Worker -Texts $Texts }
 
-    $complaint = ([string](Read-Host 'Sorununuzu kendi cümlelerinizle yazın | Geri dönmek için Enter')).Trim()
-    if (-not $complaint) { return }
-    if ($complaint.Length -gt 500) { $complaint = $complaint.Substring(0, 500) }
-    Write-Host 'Şikâyet yerel modelle inceleniyor. İlk yanıt bir dakikayı bulabilir.'
-    $case = Invoke-PCFixerAiCase -Complaint $complaint -Embedder $embedder -Ask { param($Question) Read-Host $Question } `
-        -Measure $Measure -Maintenance @(Read-PCFixerHistory)
+        $complaint = ([string](Read-Host 'Sorununuzu kendi cümlelerinizle yazın | Geri dönmek için Enter')).Trim()
+        if (-not $complaint) { return }
+        if ($complaint.Length -gt 500) { $complaint = $complaint.Substring(0, 500) }
+        Write-Host 'Şikâyet yerel modelle inceleniyor. Model yüklenirken ilk yanıt bir dakikayı bulabilir.'
+        $case = Invoke-PCFixerAiCase -Complaint $complaint -Embedder $embedder -Ask { param($Question) Read-Host $Question } `
+            -Measure $Measure -Maintenance @(Read-PCFixerHistory) -EmbedderDone { Stop-PCFixerAiWorker $aiSession.Worker }
+    }
+    finally { Stop-PCFixerAiWorker $aiSession.Worker }
     if ($case) { Start-PCFixerAiChat -Complaint $complaint -Evidence $case.Evidence -Changes $case.Changes -Similar $case.Similar }
 }
