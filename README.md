@@ -36,7 +36,7 @@ PCFixer, cümleni anlamak için TÜBİTAK BİLGEM'in Türkçe öncelikli **Bilge
 
 Gerisi otomatik. 64 bit Windows, en az 8 GB bellek ve yaklaşık 15 GB boş disk alanı gerekir. Takip soruları sormak istersen yerelde çalışan bir Ollama sohbet modeli de kullanılabilir (isteğe bağlı).
 
-<sub>**Bilge ile geliştirilmiştir** · [Built with Bilge](https://bilge.gov.tr/license) · PCFixer bağımsız bir projedir; TÜBİTAK veya TÜBİTAK BİLGEM tarafından onaylanmış ya da desteklenen bir ürün değildir.</sub>
+<sub>PCFixer bağımsız bir projedir; TÜBİTAK veya TÜBİTAK BİLGEM tarafından onaylanmış ya da desteklenen bir ürün değildir.</sub>
 
 ## Neler yapar?
 
